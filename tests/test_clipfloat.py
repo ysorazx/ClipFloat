@@ -887,6 +887,141 @@ class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
             x11.close()
             app.processEvents()
 
+    def test_settings_wheel_scroll_never_mutates_controls_and_thicker_scrollbar(self) -> None:
+        """Mouse-wheel scrolling over sliders/spinboxes/combos in Settings must scroll the panel, not edit settings."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtCore import QPoint, QPointF, Qt
+        from PyQt5.QtGui import QWheelEvent
+        from PyQt5.QtWidgets import QApplication
+        from clipfloat.media_loader import MediaLoader
+        from clipfloat.styles import APP_QSS
+        from clipfloat.ui_popup import ClipFloatPopup
+
+        # Verify thicker vertical scrollbar styling in QSS
+        self.assertIn("width: 12px;", APP_QSS)
+        self.assertIn("QScrollBar::handle:vertical:pressed", APP_QSS)
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = ClipboardStore(db_path=base / "w.db", blobs_dir=base / "blobs")
+            cfg = ClipFloatConfig(
+                max_history=50,
+                max_pinned=15,
+                max_item_size_mb=10.0,
+                max_image_cache_mb=100.0,
+                max_gif_cache_mb=50.0,
+                window_opacity=0.95,
+                auto_clear_unpinned_enabled=True,
+                auto_clear_unpinned_minutes=30,
+                window_width=412,
+                window_height=570,
+                _path=base / "c.json",
+            )
+            x11 = X11Bridge()
+            media = MediaLoader()
+            popup = ClipFloatPopup(store, cfg, x11, media)
+            popup.show()
+            popup.open_settings_drawer()
+            app.processEvents()
+
+            sd = popup._settings_drawer
+            sb = sd._scroll.verticalScrollBar()
+            self.assertGreater(sb.maximum(), 0, "Settings drawer must be scrollable")
+            sb.setValue(0)
+
+            controls = [
+                sd._limit_slider,
+                sd._limit_spin,
+                sd._pin_slider,
+                sd._pin_spin,
+                sd._hotkey_combo,
+                sd._dump_hk_combo,
+                sd._gif_prov_combo,
+                sd._max_item_spin,
+                sd._max_cache_spin,
+                sd._max_gif_cache_spin,
+                sd._opacity_slider,
+                sd._idle_min_spin,
+            ]
+            snapshot_before = (
+                cfg.max_history,
+                cfg.max_pinned,
+                sd._hotkey_combo.currentIndex(),
+                sd._dump_hk_combo.currentIndex(),
+                sd._gif_prov_combo.currentIndex(),
+                cfg.max_item_size_mb,
+                cfg.max_image_cache_mb,
+                cfg.max_gif_cache_mb,
+                round(cfg.window_opacity, 3),
+                cfg.auto_clear_unpinned_minutes,
+            )
+
+            def _dispatch_wheel(widget) -> bool:
+                """Simulate Qt's spontaneous QWheelEvent parent-propagation loop."""
+                ev = QWheelEvent(
+                    QPointF(10, 10),
+                    QPointF(10, 10),
+                    QPoint(0, 0),
+                    QPoint(0, -120),
+                    -120,
+                    Qt.Vertical,
+                    Qt.NoButton,
+                    Qt.NoModifier,
+                )
+                target = widget
+                while target is not None:
+                    ev.accept()
+                    QApplication.sendEvent(target, ev)
+                    if ev.isAccepted():
+                        return target is not widget
+                    target = target.parentWidget()
+                return False
+
+            for w in controls:
+                sb.setValue(0)
+                propagated = _dispatch_wheel(w)
+                app.processEvents()
+                self.assertTrue(
+                    propagated,
+                    f"{type(w).__name__} consumed wheel event instead of propagating to QScrollArea",
+                )
+                self.assertGreater(
+                    sb.value(),
+                    0,
+                    f"Wheel over {type(w).__name__} failed to scroll Settings QScrollArea",
+                )
+
+            # Also test wheel over a QSpinBox's inner lineEdit() child
+            sb.setValue(0)
+            self.assertTrue(_dispatch_wheel(sd._limit_spin.lineEdit()))
+            app.processEvents()
+            self.assertGreater(sb.value(), 0, "Wheel over QSpinBox.lineEdit() failed to scroll Settings")
+
+            snapshot_after = (
+                cfg.max_history,
+                cfg.max_pinned,
+                sd._hotkey_combo.currentIndex(),
+                sd._dump_hk_combo.currentIndex(),
+                sd._gif_prov_combo.currentIndex(),
+                cfg.max_item_size_mb,
+                cfg.max_image_cache_mb,
+                cfg.max_gif_cache_mb,
+                round(cfg.window_opacity, 3),
+                cfg.auto_clear_unpinned_minutes,
+            )
+            self.assertEqual(
+                snapshot_before,
+                snapshot_after,
+                "Mouse wheel in Settings accidentally mutated one or more settings!",
+            )
+
+            popup.close()
+            media.shutdown()
+            store.close()
+            x11.close()
+            app.processEvents()
+
 
 class TestCTriggerIPC(unittest.TestCase):
     def test_c_trigger_status_and_quick_dump(self) -> None:

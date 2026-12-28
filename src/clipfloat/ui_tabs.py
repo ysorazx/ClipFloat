@@ -306,8 +306,8 @@ class EmojiTab(QWidget):
 
         host = QWidget()
         grid = QGridLayout(host)
-        grid.setContentsMargins(4, 4, 6, 10)
-        grid.setHorizontalSpacing(5)
+        grid.setContentsMargins(2, 4, 4, 10)
+        grid.setHorizontalSpacing(4)
         grid.setVerticalSpacing(7)
         grid.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
         self._grid_host = host
@@ -1491,8 +1491,8 @@ class SymbolsTab(QWidget):
 
         host = QWidget()
         grid = QGridLayout(host)
-        grid.setContentsMargins(2, 2, 6, 10)
-        grid.setHorizontalSpacing(7)
+        grid.setContentsMargins(2, 2, 4, 10)
+        grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(7)
         grid.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
 
@@ -1510,7 +1510,7 @@ class SymbolsTab(QWidget):
         for idx, (sym, name) in enumerate(items):
             btn = _HoverTileButton(hint=name.title(), text=sym)
             btn.setObjectName("SymbolTile")
-            btn.setFixedSize(47, 42)
+            btn.setFixedSize(46, 42)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.setToolTip(name.title())

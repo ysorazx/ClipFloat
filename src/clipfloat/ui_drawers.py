@@ -38,6 +38,50 @@ from .styles import ACCENT_TEXT, ToggleSwitch
 from .updater import UpdateCheckResult, apply_https_update, check_for_updates, read_local_version_info
 
 
+class _ScrollSafeSlider(QSlider):
+    """QSlider that ignores mouse-wheel events so scrolling Settings never shifts sliders."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class _ScrollSafeSpinBox(QSpinBox):
+    """QSpinBox that ignores mouse-wheel events so scrolling Settings never edits numbers."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class _ScrollSafeDoubleSpinBox(QDoubleSpinBox):
+    """QDoubleSpinBox that ignores mouse-wheel events so scrolling Settings never edits values."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class _ScrollSafeComboBox(QComboBox):
+    """QComboBox that ignores mouse-wheel events when closed so scrolling never swaps choices."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
 def _drawer_header(title: str, on_back: Callable[[], None]) -> QHBoxLayout:
     row = QHBoxLayout()
     row.setContentsMargins(0, 0, 0, 4)
@@ -394,10 +438,11 @@ class SettingsDrawer(QFrame):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll = scroll
         container = QWidget()
         container.setMinimumWidth(0)
         lay = QVBoxLayout(container)
-        lay.setContentsMargins(0, 0, 4, 8)
+        lay.setContentsMargins(0, 0, 6, 8)
         lay.setSpacing(10)
 
         # ── 1. History & Pin Limits ───────────────────────────────
@@ -417,12 +462,12 @@ class SettingsDrawer(QFrame):
 
         limit_row = QHBoxLayout()
         limit_row.setSpacing(8)
-        self._limit_slider = QSlider(Qt.Horizontal)
+        self._limit_slider = _ScrollSafeSlider(Qt.Horizontal)
         self._limit_slider.setRange(5, 500)
         self._limit_slider.valueChanged.connect(self._on_limit_slider_changed)
         limit_row.addWidget(self._limit_slider, 1)
 
-        self._limit_spin = QSpinBox()
+        self._limit_spin = _ScrollSafeSpinBox()
         self._limit_spin.setRange(5, 10000)
         self._limit_spin.setFixedWidth(78)
         self._limit_spin.valueChanged.connect(self._on_limit_spin_changed)
@@ -448,12 +493,12 @@ class SettingsDrawer(QFrame):
 
         pin_row = QHBoxLayout()
         pin_row.setSpacing(8)
-        self._pin_slider = QSlider(Qt.Horizontal)
+        self._pin_slider = _ScrollSafeSlider(Qt.Horizontal)
         self._pin_slider.setRange(1, 100)
         self._pin_slider.valueChanged.connect(self._on_pin_slider_changed)
         pin_row.addWidget(self._pin_slider, 1)
 
-        self._pin_spin = QSpinBox()
+        self._pin_spin = _ScrollSafeSpinBox()
         self._pin_spin.setRange(1, 500)
         self._pin_spin.setFixedWidth(78)
         self._pin_spin.valueChanged.connect(self._on_pin_spin_changed)
@@ -486,7 +531,7 @@ class SettingsDrawer(QFrame):
         hl.addWidget(lbl_pop)
         hk_row = QHBoxLayout()
         hk_row.setSpacing(6)
-        self._hotkey_combo = QComboBox()
+        self._hotkey_combo = _ScrollSafeComboBox()
         self._hotkey_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self._hotkey_combo.setMinimumContentsLength(12)
         for binding, label in AVAILABLE_HOTKEYS:
@@ -505,7 +550,7 @@ class SettingsDrawer(QFrame):
         hl.addWidget(lbl_dump)
         dhk_row = QHBoxLayout()
         dhk_row.setSpacing(6)
-        self._dump_hk_combo = QComboBox()
+        self._dump_hk_combo = _ScrollSafeComboBox()
         self._dump_hk_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self._dump_hk_combo.setMinimumContentsLength(12)
         for binding, label in AVAILABLE_DUMP_HOTKEYS:
@@ -529,7 +574,7 @@ class SettingsDrawer(QFrame):
 
         prov_row = QHBoxLayout()
         prov_row.setSpacing(6)
-        self._gif_prov_combo = QComboBox()
+        self._gif_prov_combo = _ScrollSafeComboBox()
         self._gif_prov_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self._gif_prov_combo.setMinimumContentsLength(12)
         self._gif_prov_combo.addItem("KLIPY (Free Tenor alternative)", "klipy")
@@ -578,7 +623,7 @@ class SettingsDrawer(QFrame):
         row_item_mb = QHBoxLayout()
         row_item_mb.addWidget(QLabel("Max single item size (MB)"))
         row_item_mb.addStretch(1)
-        self._max_item_spin = QDoubleSpinBox()
+        self._max_item_spin = _ScrollSafeDoubleSpinBox()
         self._max_item_spin.setRange(0.5, 100.0)
         self._max_item_spin.setSingleStep(1.0)
         self._max_item_spin.setFixedWidth(82)
@@ -589,7 +634,7 @@ class SettingsDrawer(QFrame):
         row_cache_mb = QHBoxLayout()
         row_cache_mb.addWidget(QLabel("Max total image cache (MB)"))
         row_cache_mb.addStretch(1)
-        self._max_cache_spin = QDoubleSpinBox()
+        self._max_cache_spin = _ScrollSafeDoubleSpinBox()
         self._max_cache_spin.setRange(5.0, 500.0)
         self._max_cache_spin.setSingleStep(10.0)
         self._max_cache_spin.setFixedWidth(82)
@@ -600,7 +645,7 @@ class SettingsDrawer(QFrame):
         row_gif_mb = QHBoxLayout()
         row_gif_mb.addWidget(QLabel("Max GIF cache (MB)"))
         row_gif_mb.addStretch(1)
-        self._max_gif_cache_spin = QDoubleSpinBox()
+        self._max_gif_cache_spin = _ScrollSafeDoubleSpinBox()
         self._max_gif_cache_spin.setRange(10.0, 500.0)
         self._max_gif_cache_spin.setSingleStep(10.0)
         self._max_gif_cache_spin.setFixedWidth(82)
@@ -616,7 +661,7 @@ class SettingsDrawer(QFrame):
         op_row.addWidget(self._opacity_val_lbl)
         ql.addLayout(op_row)
 
-        self._opacity_slider = QSlider(Qt.Horizontal)
+        self._opacity_slider = _ScrollSafeSlider(Qt.Horizontal)
         self._opacity_slider.setRange(60, 100)
         self._opacity_slider.valueChanged.connect(self._on_opacity_changed)
         ql.addWidget(self._opacity_slider)
@@ -661,7 +706,7 @@ class SettingsDrawer(QFrame):
         idle_lbl.setObjectName("MetaLabel")
         idle_row.addWidget(idle_lbl)
         idle_row.addStretch(1)
-        self._idle_min_spin = QSpinBox()
+        self._idle_min_spin = _ScrollSafeSpinBox()
         self._idle_min_spin.setRange(1, 480)
         self._idle_min_spin.setSuffix(" m")
         self._idle_min_spin.setFixedWidth(78)

@@ -412,17 +412,21 @@ QScrollArea > QWidget > QWidget {{
     background: transparent;
 }}
 QScrollBar:vertical {{
-    background: transparent;
-    width: 5px;
+    background: rgba(255, 255, 255, 0.04);
+    width: 12px;
     margin: 2px 0px 2px 2px;
+    border-radius: 5px;
 }}
 QScrollBar::handle:vertical {{
-    background: rgba(255, 255, 255, 0.22);
-    border-radius: 2px;
-    min-height: 28px;
+    background: rgba(255, 255, 255, 0.28);
+    border-radius: 5px;
+    min-height: 40px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: rgba(255, 255, 255, 0.42);
+    background: rgba(255, 255, 255, 0.50);
+}}
+QScrollBar::handle:vertical:pressed {{
+    background: {ACCENT};
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
