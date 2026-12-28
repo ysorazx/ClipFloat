@@ -265,9 +265,9 @@ class ClipFloatPopup(QWidget):
 
     SEARCH_PLACEHOLDERS = {
         0: "Search clipboard…",
-        1: "Search emojis (fire, skull, heart, cat)…",
+        1: "Search 736 emojis (fire, cat, flag, heart)…",
         2: "Search GIFs (cat, laugh, coding, clap)…",
-        3: "Search kaomojis (shrug, table, lenny, cat)…",
+        3: "Search kaomojis & ASCII art (cat, sword, shrug, banner)…",
         4: "Search symbols (arrow, pi, check, euro)…",
     }
 
@@ -810,6 +810,9 @@ class ClipFloatPopup(QWidget):
         if hasattr(self, "_privacy_curtain"):
             self._privacy_curtain.hide()
         self._gif_tab.set_animations_active(False)
+        self._dump_drawer.clear_buffers()
+        self._edit_drawer.clear_buffers()
+        self._img_drawer.clear_preview()
         super().hideEvent(event)
 
     def dismiss(self) -> None:
@@ -837,50 +840,55 @@ class ClipFloatPopup(QWidget):
         self._selected_ids &= valid_ids
         self._update_selection_bar()
 
-        while self._cards_lay.count() > 0:
-            child = self._cards_lay.takeAt(0)
-            w = child.widget()
-            if w is not None:
-                w.deleteLater()
-        self._card_widgets.clear()
+        self._cards_host.setUpdatesEnabled(False)
+        try:
+            while self._cards_lay.count() > 0:
+                child = self._cards_lay.takeAt(0)
+                w = child.widget()
+                if w is not None:
+                    w.setParent(None)
+                    w.deleteLater()
+            self._card_widgets.clear()
 
-        if not self._visible_items:
-            empty = QLabel(
-                "No matches found" if query.strip() else "Clipboard is empty — copy anything to start!"
-            )
-            empty.setAlignment(Qt.AlignCenter)
-            empty.setStyleSheet("color: #8A8A8A; font-size: 13px; padding: 48px 16px;")
-            empty.setWordWrap(True)
-            self._cards_lay.addWidget(empty)
-            self._cards_lay.addStretch(1)
-            self._highlighted_idx = 0
-        else:
-            self._highlighted_idx = max(0, min(self._highlighted_idx, len(self._visible_items) - 1))
-            sel_mode = len(self._selected_ids) > 0
-            show_numbers = not query.strip()
-
-            for idx, item in enumerate(self._visible_items):
-                quick_num = (idx + 1) if (show_numbers and idx < 9) else None
-                card = ClipboardCard(
-                    item=item,
-                    blob_path=self.store.resolve_blob_path(item),
-                    quick_index=quick_num,
-                    highlighted=(idx == self._highlighted_idx),
-                    multi_selected=(item.id in self._selected_ids),
-                    selection_mode=sel_mode,
+            if not self._visible_items:
+                empty = QLabel(
+                    "No matches found" if query.strip() else "Clipboard is empty — copy anything to start!"
                 )
-                card.paste_requested.connect(self._on_card_paste)
-                card.copy_requested.connect(self._on_card_copy)
-                card.pin_requested.connect(self._on_card_pin)
-                card.edit_requested.connect(self._on_card_edit)
-                card.preview_requested.connect(self._on_card_preview)
-                card.delete_requested.connect(self._on_card_delete)
-                card.select_toggled.connect(self._on_card_select_toggled)
-                card.hover_entered.connect(self._on_card_hovered)
+                empty.setAlignment(Qt.AlignCenter)
+                empty.setStyleSheet("color: #8A8A8A; font-size: 13px; padding: 48px 16px;")
+                empty.setWordWrap(True)
+                self._cards_lay.addWidget(empty)
+                self._cards_lay.addStretch(1)
+                self._highlighted_idx = 0
+            else:
+                self._highlighted_idx = max(0, min(self._highlighted_idx, len(self._visible_items) - 1))
+                sel_mode = len(self._selected_ids) > 0
+                show_numbers = not query.strip()
 
-                self._card_widgets[item.id] = card
-                self._cards_lay.addWidget(card)
-            self._cards_lay.addStretch(1)
+                for idx, item in enumerate(self._visible_items):
+                    quick_num = (idx + 1) if (show_numbers and idx < 9) else None
+                    card = ClipboardCard(
+                        item=item,
+                        blob_path=self.store.resolve_blob_path(item),
+                        quick_index=quick_num,
+                        highlighted=(idx == self._highlighted_idx),
+                        multi_selected=(item.id in self._selected_ids),
+                        selection_mode=sel_mode,
+                    )
+                    card.paste_requested.connect(self._on_card_paste)
+                    card.copy_requested.connect(self._on_card_copy)
+                    card.pin_requested.connect(self._on_card_pin)
+                    card.edit_requested.connect(self._on_card_edit)
+                    card.preview_requested.connect(self._on_card_preview)
+                    card.delete_requested.connect(self._on_card_delete)
+                    card.select_toggled.connect(self._on_card_select_toggled)
+                    card.hover_entered.connect(self._on_card_hovered)
+
+                    self._card_widgets[item.id] = card
+                    self._cards_lay.addWidget(card)
+                self._cards_lay.addStretch(1)
+        finally:
+            self._cards_host.setUpdatesEnabled(True)
 
         if self._active_master_tab == self.TAB_CLIPBOARD:
             self._update_footer()
@@ -1071,7 +1079,14 @@ class ClipFloatPopup(QWidget):
     # ── Drawers & Header Toggles ──────────────────────────────────
 
     def _show_main_page(self) -> None:
+        prev = self._stack.currentIndex()
         self._stack.setCurrentIndex(self.PAGE_MAIN)
+        if prev == self.PAGE_DUMP:
+            self._dump_drawer.clear_buffers()
+        elif prev == self.PAGE_EDIT:
+            self._edit_drawer.clear_buffers()
+        elif prev == self.PAGE_IMG_PREVIEW:
+            self._img_drawer.clear_preview()
         self._dump_btn.setProperty("active", "false")
         self._settings_btn.setProperty("active", "false")
         self._dump_btn.setIcon(svg_icon("dump", "#D4D6DC", 17))

@@ -121,7 +121,7 @@ What `./install.sh` automatically does (100% user-space, zero `sudo`):
 4. Installs `~/.local/bin/clipfloat` CLI & daemon launcher and writes `.version.json` for update tracking.
 5. Writes `~/.config/autostart/clipfloat.desktop` so the background daemon launches automatically as soon as you log in.
 6. Auto-detects your desktop environment (**GNOME, Cinnamon, XFCE, MATE**) and registers both global shortcuts cleanly (preserving all your existing shortcuts), or prints exact 2-line bindings for **KDE, Hyprland, Sway, i3, Awesome, bspwm**.
-7. Pre-caches all 196 full-color Twemoji PNGs & 12 starter reaction GIFs locally.
+7. Pre-caches all **736 full-color Twemoji PNGs** & 12 starter reaction GIFs locally.
 8. Starts the background daemon immediately — you can press **`Super + V`** right away!
 
 ### 2. How to Run & Control Manually
@@ -220,8 +220,8 @@ How the self-updater stays safe:
 | **Terminal-Aware Paste** | Inspects the focused window's `WM_CLASS` before summoning; sends **`Ctrl+Shift+V`** to terminals (`terminator`, `gnome-terminal`, `kitty`, `alacritty`, `konsole`, `tilix`, `xterm`, etc.) and **`Ctrl+V`** everywhere else. |
 | **X11 Persistence** | Detects when the X11 selection owner window closes (`XGetSelectionOwner == None`) and immediately re-asserts your latest cached entry so your clipboard never dies. |
 | **Privacy & Security Shield** | Automatically skips saving copies from **KeePassXC**, 1Password, Bitwarden, Enpass, `gnome-keyring`, password MIME hints, **browser password vaults** (`about:logins`, Chrome Password Manager, web vaults), and generated secrets/private keys while keeping **immediate `Ctrl+V` pasting intact**. Includes an optional **Anti-Screenshot Shield** (auto-hides on PrintScreen/capture tools/focus loss + hover-to-reveal Privacy Curtain). |
-| **Zero-Tofu Icons & Emojis** | Every UI icon is an inline **vector SVG** rendered at 2x DPI via `QtSvg`. Every emoji in the Emoji tab renders as a cached **72×72 full-color Twemoji PNG** — zero missing-glyph boxes even on systems with zero emoji fonts. All kaomojis & symbols are font-charset verified. |
-| **Modern Keyless GIFs** | Sleek edge-to-edge rounded cover-cropped GIF cards (zero black bars) with **keyless live search**, **10-by-10 infinite scroll**, **`50 MB` LRU disk cache**, **Discover / History / Favorites** tabs, hover scrim titles, floating glass favorite pills (`★`), cyan hover rings, automatic pause when hidden (0% idle CPU), `URL` vs `IMG` paste mode, and optional **KLIPY v2** / **GIPHY** API key support. |
+| **Zero-Tofu Icons, 736 Emojis & 194 ASCII Arts** | Every UI icon is an inline **vector SVG** rendered at 2x DPI via `QtSvg`. **736 full-color Twemoji PNGs** organized into **11 clean categories** (`Faces`, `People`, `Hearts`, `Animals`, `Nature`, `Food`, `Games`, `Travel`, `Objects`, `Symbols`, `Flags`) with 96-by-96 scroll pagination, bounded LRU icon cache, and category-aware search. **194 searchable Kaomojis, multi-line ASCII Arts & Banners** across **9 categories** — 100% font-verified with zero missing glyph boxes. |
+| **Modern Keyless GIFs (Memory-Hardened)** | Sleek edge-to-edge rounded cover-cropped GIF cards (zero black bars) with **keyless live search**, **10-by-10 infinite scroll**, **`50 MB` LRU disk cache**, **Discover / History / Favorites** tabs, **`QMovie.CacheNone` + viewport-only animation** (keeps idle & scroll RAM minimal), hover scrim titles, floating glass favorite pills (`★`), `URL` vs `IMG` paste mode, and optional **KLIPY v2** / **GIPHY** API key support. |
 | **Reboot Updates & Badge Dot** | Automatically checks GitHub over HTTPS after every reboot, lights up a **cyan notification dot on the top-right of the Settings (`⚙`) icon** when an update is ready, and offers an optional **Auto-Update** toggle (OFF by default) plus 1-click **Install Update** (zero SSH/git/sudo, atomic `.bak` rollback). |
 
 ---
@@ -436,7 +436,7 @@ flowchart TD
     DRAWERS --> ICONS
     DRAWERS --> HOTKEY
     DRAWERS --> UPD
-    TABS --> DATA["expressions_data.py (196 Emojis + Kaomojis + Symbols + GIFs)"]
+    TABS --> DATA["expressions_data.py (736 Emojis + 194 Kaomojis & ASCII Art + Symbols + GIFs)"]
     TABS --> MEDIA
     TABS --> ICONS
 ```
@@ -513,16 +513,16 @@ ClipFloat/
 │       ├── config.py             # Dataclass config, atomic JSON save, XDG paths
 │       ├── storage.py            # SQLite3 WAL store, limit/quota pruner, TXT/MD/JSON export
 │       ├── classifier.py         # Code / Color / URL / File / Text classifier & Dump joiner
-│       ├── expressions_data.py   # 196 Emojis, Kaomojis, Symbols & Starter Reaction GIFs
-│       ├── media_loader.py       # Async ThreadPool Twemoji + KLIPY/GIPHY client + LRU cache
+│       ├── expressions_data.py   # 736 Emojis (11 cats), 194 Kaomojis/ASCII Art, Symbols & GIFs
+│       ├── media_loader.py       # Async ThreadPool Twemoji + keyless/API GIF search + 50MB LRU
 │       ├── icons.py              # Inline 2x DPI Fluent vector SVG icon library
 │       ├── styles.py             # Windows 11 Fluent Dark QSS + animated ToggleSwitch
-│       ├── ui_popup.py           # Main floating popup, master tabs, keyboard controller
+│       ├── ui_popup.py           # Main floating popup, master tabs, keyboard & privacy shield
 │       ├── ui_cards.py           # Rich cards (thumbnails, color swatches, badges, hover bar)
 │       ├── ui_drawers.py         # Inline Dump All, Settings + Updates, Edit & Image drawers
-│       └── ui_tabs.py            # Emoji, Modern Full-Bleed GIF, Kaomoji & Symbols tabs
+│       └── ui_tabs.py            # Paginated Emoji, Modern GIF, Kaomoji/ASCII Art & Symbols tabs
 └── tests/
-    └── test_clipfloat.py         # 20 automated unit, IPC, HTTPS updater, security & Qt5 UI tests
+    └── test_clipfloat.py         # 21 automated unit, IPC, updater, security & memory-leak tests
 ```
 
 ---
@@ -613,7 +613,7 @@ Stored at `~/.local/share/clipfloat/config.json` (most options are editable live
 # Editable dev install (edits to src/ take effect on daemon restart)
 ./install.sh --dev
 
-# Run all 20 automated unit, SVG, C-trigger IPC, HTTPS updater, security & offscreen PyQt5 UI tests
+# Run all 21 automated unit, SVG, C-trigger IPC, HTTPS updater, security & memory-leak stress tests
 QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 ```
 

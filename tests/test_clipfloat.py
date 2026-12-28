@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -96,8 +98,41 @@ class TestClassifierAndConfig(unittest.TestCase):
         self.assertEqual(emoji_to_twemoji_codepoint("💀"), "1f480")
         self.assertEqual(emoji_to_twemoji_codepoint("❤️"), "2764")
         self.assertEqual(emoji_to_twemoji_codepoint("❤️‍🔥"), "2764-fe0f-200d-1f525")
-        self.assertGreater(len(EMOJI_CATEGORIES), 4)
-        self.assertGreater(len(KAOMOJI_CATEGORIES), 4)
+        self.assertEqual(emoji_to_twemoji_codepoint("🇲🇦"), "1f1f2-1f1e6")
+
+        # Dataset integrity: 11 properly separated categories, 700+ unique emojis, zero duplicates
+        self.assertGreaterEqual(len(EMOJI_CATEGORIES), 11)
+        self.assertIn("Animals", EMOJI_CATEGORIES)
+        self.assertIn("Food", EMOJI_CATEGORIES)
+        self.assertIn("Nature", EMOJI_CATEGORIES)
+        self.assertIn("Activities", EMOJI_CATEGORIES)
+        self.assertIn("Travel", EMOJI_CATEGORIES)
+        self.assertIn("Flags", EMOJI_CATEGORIES)
+
+        # Ensure Food contains NO animals (cat/dog/shark must be in Animals, not Food!)
+        food_emojis = {e for e, _ in EMOJI_CATEGORIES["Food"]}
+        animal_emojis = {e for e, _ in EMOJI_CATEGORIES["Animals"]}
+        for a in ("🐱", "🐶", "🦈", "🐧"):
+            self.assertIn(a, animal_emojis)
+            self.assertNotIn(a, food_emojis)
+
+        seen_cps = set()
+        for cat, items in EMOJI_CATEGORIES.items():
+            for em, kw in items:
+                cp = emoji_to_twemoji_codepoint(em)
+                self.assertNotIn(cp, seen_cps, f"Duplicate emoji {em} ({cp}) in {cat}")
+                seen_cps.add(cp)
+                self.assertTrue(kw.strip(), f"Missing keywords for {em}")
+        self.assertGreaterEqual(len(seen_cps), 700)
+
+        # Kaomoji & ASCII Art integrity: 9+ categories, 180+ items, multi-line ASCII art & banners
+        self.assertGreaterEqual(len(KAOMOJI_CATEGORIES), 9)
+        self.assertIn("ASCII Art", KAOMOJI_CATEGORIES)
+        self.assertIn("Banners", KAOMOJI_CATEGORIES)
+        all_kao = [a for items in KAOMOJI_CATEGORIES.values() for a, _ in items]
+        self.assertGreaterEqual(len(all_kao), 180)
+        self.assertEqual(len(all_kao), len(set(all_kao)), "Duplicate kaomoji/ASCII art detected")
+        self.assertGreaterEqual(sum(1 for a in all_kao if "\n" in a), 25)
         self.assertGreater(len(SYMBOL_CATEGORIES), 4)
         self.assertGreaterEqual(len(STARTER_GIFS), 10)
 
@@ -564,6 +599,132 @@ class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
             popup.hide()
             app.processEvents()
             self.assertFalse(popup._gif_tab._playing)
+
+            popup.close()
+            media.shutdown()
+            store.close()
+            x11.close()
+            app.processEvents()
+
+    def test_memory_leaks_gif_cache_mode_pagination_and_ascii_search(self) -> None:
+        """Deep stress test for RAM growth, QMovie.CacheNone, drawer cleanup, emoji & ASCII search."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtGui import QMovie
+        from PyQt5.QtWidgets import QApplication
+        from clipfloat.media_loader import MediaLoader
+        from clipfloat.ui_popup import ClipFloatPopup
+        from clipfloat.ui_tabs import _EMOJI_ICON_CACHE
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = ClipboardStore(db_path=base / "mem.db", blobs_dir=base / "blobs")
+            cfg = ClipFloatConfig(max_history=25, window_width=412, window_height=570, _path=base / "c.json")
+            x11 = X11Bridge()
+            media = MediaLoader(max_gif_cache_mb=50.0)
+
+            # 1. Storage & orphan-blob churn stress (200 text + 20 images capped at 25)
+            for i in range(200):
+                store.add_text(f"Stress clipboard item #{i} " + ("x" * 200), cfg, source_app="code")
+            for i in range(20):
+                png = _make_valid_png((i * 10 % 255, 120, 200, 255), size=(64, 48))
+                store.add_image(png, 64, 48, cfg, source_app="zen")
+            _, unpinned, _ = store.counts()
+            self.assertEqual(unpinned, 25)
+            blob_files = list((base / "blobs").glob("*.png"))
+            self.assertLessEqual(len(blob_files), 25, "Orphan image blobs leaked on disk!")
+
+            popup = ClipFloatPopup(store, cfg, x11, media)
+            popup.show()
+            app.processEvents()
+
+            # 2. Emoji pagination loads all 736 without truncation + category-aware search works
+            popup.switch_master_tab(popup.TAB_EMOJI)
+            app.processEvents()
+            self.assertEqual(popup._emoji_tab._rendered_count, popup._emoji_tab.PAGE_SIZE)
+            while popup._emoji_tab._append_emoji_batch(popup._emoji_tab.PAGE_SIZE) > 0:
+                pass
+            self.assertGreaterEqual(popup._emoji_tab._rendered_count, 700)
+            popup._emoji_tab.refresh("morocco")
+            self.assertIn("🇲🇦", popup._emoji_tab._tile_map)
+            popup._emoji_tab.refresh("flag")
+            self.assertGreaterEqual(len(popup._emoji_tab._tile_map), 30)
+            self.assertLessEqual(len(_EMOJI_ICON_CACHE._data), _EMOJI_ICON_CACHE._max)
+
+            # 3. ASCII Art & Kaomoji searchability (by tag, category, and multiline layout)
+            popup.switch_master_tab(popup.TAB_KAOMOJI)
+            popup._kaomoji_tab.refresh("ascii cat")
+            app.processEvents()
+            host_btns = popup._kaomoji_tab._scroll.widget().findChildren(type(popup._kaomoji_tab._cat_btns["All"]))
+            # All returned tiles are _HoverTileButton subclasses of QPushButton
+            self.assertGreaterEqual(len(host_btns), 3, "ASCII cat search returned too few results")
+            popup._kaomoji_tab.refresh("banner")
+            app.processEvents()
+            banner_btns = popup._kaomoji_tab._scroll.widget().findChildren(type(popup._kaomoji_tab._cat_btns["All"]))
+            self.assertGreaterEqual(len(banner_btns), 10, "Banner search returned too few results")
+            popup._kaomoji_tab.refresh("sword")
+            app.processEvents()
+            sword_btns = popup._kaomoji_tab._scroll.widget().findChildren(type(popup._kaomoji_tab._cat_btns["All"]))
+            self.assertGreaterEqual(len(sword_btns), 1)
+
+            # 4. GIF CacheNone + viewport-only animation + destroy_movie memory release
+            popup.switch_master_tab(popup.TAB_GIF)
+            app.processEvents()
+            for t in popup._gif_tab._all_tiles:
+                if t._movie is not None:
+                    self.assertEqual(
+                        t._movie.cacheMode(),
+                        QMovie.CacheNone,
+                        "QMovie must use CacheNone to prevent multi-hundred-MB RAM leaks!",
+                    )
+            popup._gif_tab.load_more_batch()
+            app.processEvents()
+            # Scroll to top -> bottom tiles far below viewport should be paused
+            popup._gif_tab._scroll.verticalScrollBar().setValue(0)
+            popup._gif_tab._sync_visible_movies()
+            if len(popup._gif_tab._all_tiles) >= 12:
+                self.assertFalse(popup._gif_tab._all_tiles[-1]._active)
+            first_tile = popup._gif_tab._all_tiles[0]
+            first_tile.destroy_movie()
+            self.assertIsNone(first_tile._movie)
+
+            # 5. Drawer buffers clear cleanly when returning to main page
+            popup.open_dump_drawer()
+            app.processEvents()
+            self.assertTrue(len(popup._dump_drawer._current_text) > 0)
+            popup._show_main_page()
+            self.assertEqual(popup._dump_drawer._current_text, "")
+            self.assertEqual(popup._dump_drawer._preview.toPlainText(), "")
+
+            # 6. Python heap growth check across 20 rapid tab & search refresh cycles
+            gc.collect()
+            app.processEvents()
+            tracemalloc.start()
+            snap_before = tracemalloc.take_snapshot()
+
+            for cycle in range(20):
+                popup.switch_master_tab(popup.TAB_CLIPBOARD)
+                popup.refresh_list()
+                popup.switch_master_tab(popup.TAB_EMOJI)
+                popup._emoji_tab.refresh("cat" if cycle % 2 == 0 else "heart")
+                popup.switch_master_tab(popup.TAB_KAOMOJI)
+                popup._kaomoji_tab.refresh("ascii" if cycle % 2 == 0 else "shrug")
+                popup.switch_master_tab(popup.TAB_SYMBOLS)
+                popup._symbols_tab.refresh("arrow" if cycle % 2 == 0 else "")
+                app.processEvents()
+
+            gc.collect()
+            app.processEvents()
+            snap_after = tracemalloc.take_snapshot()
+            tracemalloc.stop()
+
+            diffs = snap_after.compare_to(snap_before, "lineno")
+            net_growth_bytes = sum(d.size_diff for d in diffs if d.size_diff > 0)
+            self.assertLess(
+                net_growth_bytes,
+                2.5 * 1024 * 1024,
+                f"Excessive Python heap growth across 20 UI cycles: {net_growth_bytes / 1024:.1f} KB",
+            )
 
             popup.close()
             media.shutdown()

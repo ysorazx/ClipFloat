@@ -1,7 +1,8 @@
-"""Windows 11-style master expression tabs: Emoji, Modern Full-Bleed GIFs, Kaomoji, and Symbols."""
+"""Windows 11-style master expression tabs: Emoji (736), Modern GIFs, Kaomoji & ASCII Art (194), Symbols."""
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -49,41 +50,150 @@ def _is_alive(widget: Optional[QWidget]) -> bool:
     return widget is not None and not sip.isdeleted(widget)
 
 
-class HorizontalPillBar(QScrollArea):
-    """Compact horizontal scrollable pill strip that never stretches the parent window width."""
+class _HoverTileButton(QPushButton):
+    """Cycle-free QPushButton that emits a hover hint without binding lambdas to itself."""
+
+    hovered = pyqtSignal(str)
+
+    def __init__(self, hint: str = "", text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._hint = hint
+
+    def enterEvent(self, event) -> None:
+        if self._hint:
+            self.hovered.emit(self._hint)
+        super().enterEvent(event)
+
+
+class _BoundedIconCache:
+    """LRU QIcon cache (max 256 scaled 26x26 icons -> <1 MB RAM) avoiding repeated disk decode."""
+
+    def __init__(self, max_entries: int = 256) -> None:
+        self._max = max_entries
+        self._data: "OrderedDict[str, QIcon]" = OrderedDict()
+
+    def get(self, path: str) -> Optional[QIcon]:
+        ico = self._data.get(path)
+        if ico is not None:
+            self._data.move_to_end(path)
+            return ico
+        pix = QPixmap(path)
+        if pix.isNull():
+            return None
+        if pix.width() > 36 or pix.height() > 36:
+            pix = pix.scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        ico = QIcon(pix)
+        self._data[path] = ico
+        if len(self._data) > self._max:
+            self._data.popitem(last=False)
+        return ico
+
+    def clear(self) -> None:
+        self._data.clear()
+
+
+_EMOJI_ICON_CACHE = _BoundedIconCache(max_entries=256)
+
+
+class HorizontalPillBar(QWidget):
+    """Compact horizontal scrollable pill strip with subtle ‹/› overflow arrows and wheel scroll."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWidgetResizable(True)
         self.setFixedHeight(32)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setFrameShape(QFrame.NoFrame)
-        self.setFocusPolicy(Qt.NoFocus)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(2)
+
+        arrow_qss = (
+            "QPushButton { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); "
+            "border-radius: 5px; color: #A4A7B3; font-size: 13px; font-weight: 700; padding: 0px; }"
+            "QPushButton:hover { background: rgba(96,205,255,0.16); color: #FFFFFF; border-color: rgba(96,205,255,0.45); }"
+        )
+
+        self._left_btn = QPushButton("‹")
+        self._left_btn.setFixedSize(18, 24)
+        self._left_btn.setCursor(Qt.PointingHandCursor)
+        self._left_btn.setFocusPolicy(Qt.NoFocus)
+        self._left_btn.setStyleSheet(arrow_qss)
+        self._left_btn.clicked.connect(lambda: self._scroll_by(-130))
+        self._left_btn.setVisible(False)
+        outer.addWidget(self._left_btn, 0, Qt.AlignVCenter)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFixedHeight(32)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setFocusPolicy(Qt.NoFocus)
+        self._scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._scroll.wheelEvent = self._on_wheel
 
         self._inner = QWidget()
         self._lay = QHBoxLayout(self._inner)
         self._lay.setContentsMargins(0, 2, 0, 2)
         self._lay.setSpacing(4)
         self._lay.addStretch(1)
-        self.setWidget(self._inner)
+        self._scroll.setWidget(self._inner)
+        outer.addWidget(self._scroll, 1)
+
+        self._right_btn = QPushButton("›")
+        self._right_btn.setFixedSize(18, 24)
+        self._right_btn.setCursor(Qt.PointingHandCursor)
+        self._right_btn.setFocusPolicy(Qt.NoFocus)
+        self._right_btn.setStyleSheet(arrow_qss)
+        self._right_btn.clicked.connect(lambda: self._scroll_by(130))
+        self._right_btn.setVisible(False)
+        outer.addWidget(self._right_btn, 0, Qt.AlignVCenter)
+
+        bar = self._scroll.horizontalScrollBar()
+        bar.valueChanged.connect(self._update_arrows)
+        bar.rangeChanged.connect(self._update_arrows)
 
     def add_widget(self, w: QWidget) -> None:
         self._lay.insertWidget(self._lay.count() - 1, w)
+        QTimer.singleShot(0, self._update_arrows)
 
-    def wheelEvent(self, event: QWheelEvent) -> None:
+    def ensure_widget_visible(self, w: QWidget) -> None:
+        if _is_alive(w):
+            self._scroll.ensureWidgetVisible(w, 36, 0)
+            self._update_arrows()
+            QTimer.singleShot(0, lambda: self._scroll.ensureWidgetVisible(w, 36, 0) if _is_alive(w) else None)
+
+    def _scroll_by(self, delta: int) -> None:
+        bar = self._scroll.horizontalScrollBar()
+        bar.setValue(bar.value() + delta)
+        self._update_arrows()
+
+    def _on_wheel(self, event: QWheelEvent) -> None:
         delta = event.angleDelta().y() or event.angleDelta().x()
-        bar = self.horizontalScrollBar()
+        bar = self._scroll.horizontalScrollBar()
         bar.setValue(bar.value() - int(delta / 2))
+        self._update_arrows()
         event.accept()
+
+    def _update_arrows(self, *_args) -> None:
+        bar = self._scroll.horizontalScrollBar()
+        mx = bar.maximum()
+        self._left_btn.setVisible(mx > 4 and bar.value() > 2)
+        self._right_btn.setVisible(mx > 4 and bar.value() < mx - 2)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_arrows()
 
 
 class EmojiTab(QWidget):
-    """Searchable full-color Twemoji grid with Recently Used + scrollable category pills."""
+    """Searchable 736-emoji full-color Twemoji grid with 11 categories & smooth scroll pagination."""
 
     insert_requested = pyqtSignal(str)
     hover_hint = pyqtSignal(str)
+
+    COLS = 8
+    PAGE_SIZE = 96  # 12 rows per batch — instant open, zero truncation!
 
     def __init__(
         self, config: ClipFloatConfig, media: MediaLoader, parent: QWidget | None = None
@@ -94,9 +204,18 @@ class EmojiTab(QWidget):
         self._category = "All"
         self._query = ""
         self._tile_map: Dict[str, QPushButton] = {}
-        self._all_items: List[Tuple[str, str]] = [
-            pair for items in EMOJI_CATEGORIES.values() for pair in items
+        self._pending_items: List[Tuple[str, str]] = []
+        self._rendered_count = 0
+        self._grid_host: Optional[QWidget] = None
+        self._grid: Optional[QGridLayout] = None
+
+        # Precompute (emoji, keywords, category_lower) for fast category-aware search
+        self._indexed_items: List[Tuple[str, str, str]] = [
+            (em, kw, cat.lower())
+            for cat, items in EMOJI_CATEGORIES.items()
+            for em, kw in items
         ]
+        self._all_items: List[Tuple[str, str]] = [(e, kw) for e, kw, _ in self._indexed_items]
         self._name_by_emoji: Dict[str, str] = {e: kw for e, kw in self._all_items}
 
         self.media.emoji_ready.connect(self._on_emoji_png_ready)
@@ -107,13 +226,11 @@ class EmojiTab(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        cat_bar = HorizontalPillBar()
+        self._cat_bar = HorizontalPillBar()
         self._cat_btns: Dict[str, QPushButton] = {}
         short_labels = {
             "Smileys": "Faces",
-            "Gestures": "Hands",
-            "Reactions": "React",
-            "Animals & Food": "Food",
+            "Activities": "Games",
         }
         for cat in ("All", "Recent", *EMOJI_CATEGORIES.keys()):
             btn = QPushButton(short_labels.get(cat, cat))
@@ -122,13 +239,14 @@ class EmojiTab(QWidget):
             btn.setFocusPolicy(Qt.NoFocus)
             btn.clicked.connect(lambda _c, c=cat: self._set_category(c))
             self._cat_btns[cat] = btn
-            cat_bar.add_widget(btn)
-        lay.addWidget(cat_bar)
+            self._cat_bar.add_widget(btn)
+        lay.addWidget(self._cat_bar)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFocusPolicy(Qt.NoFocus)
+        self._scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
         lay.addWidget(self._scroll, 1)
 
         self._sync_cats()
@@ -142,6 +260,8 @@ class EmojiTab(QWidget):
     def _set_category(self, cat: str) -> None:
         self._category = cat
         self._sync_cats()
+        if cat in self._cat_btns:
+            self._cat_bar.ensure_widget_visible(self._cat_btns[cat])
         self.refresh(self._query)
 
     def set_query(self, query: str) -> None:
@@ -154,7 +274,12 @@ class EmojiTab(QWidget):
         q = self._query.strip().lower()
 
         if q:
-            items = [(e, kw) for e, kw in self._all_items if q in kw.lower() or q == e]
+            tokens = q.split()
+            items = [
+                (e, kw)
+                for e, kw, cat_l in self._indexed_items
+                if q == e or all(t in kw.lower() or t in cat_l for t in tokens)
+            ]
         elif self._category == "Recent":
             items = [
                 (e, self._name_by_emoji.get(e, "recent"))
@@ -171,15 +296,19 @@ class EmojiTab(QWidget):
         else:
             items = list(EMOJI_CATEGORIES.get(self._category, []))
 
+        self._tile_map.clear()
+        self._pending_items = items
+        self._rendered_count = 0
+
         host = QWidget()
         grid = QGridLayout(host)
         grid.setContentsMargins(4, 4, 6, 10)
         grid.setHorizontalSpacing(5)
         grid.setVerticalSpacing(7)
         grid.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
-        self._tile_map.clear()
+        self._grid_host = host
+        self._grid = grid
 
-        cols = 8
         if not items:
             lbl = QLabel(
                 "No recent emojis yet — click any emoji to insert!"
@@ -188,46 +317,65 @@ class EmojiTab(QWidget):
             )
             lbl.setStyleSheet("color: #858892; padding: 36px 12px;")
             lbl.setAlignment(Qt.AlignCenter)
-            grid.addWidget(lbl, 0, 0, 1, cols)
+            grid.addWidget(lbl, 0, 0, 1, self.COLS)
             self._scroll.setWidget(host)
             return
 
-        shown = items[:168]
-        for idx, (emoji, kw) in enumerate(shown):
-            btn = QPushButton()
-            btn.setObjectName("EmojiTile")
-            btn.setFixedSize(41, 41)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setFocusPolicy(Qt.NoFocus)
-            nice_name = kw.split()[0].capitalize() if kw else "Emoji"
-            btn.setToolTip(f"{nice_name}  ({kw})")
-
-            cached = self.media.request_emoji(emoji)
-            if cached:
-                self._apply_png_icon(btn, str(cached))
-            else:
-                btn.setText(nice_name[:3])
-
-            btn.clicked.connect(lambda _c, em=emoji: self._on_pick(em))
-            btn.enterEvent = lambda ev, k=kw, b=btn: (
-                self.hover_hint.emit(k),
-                QPushButton.enterEvent(b, ev),
-            )[-1]
-            self._tile_map[emoji] = btn
-            grid.addWidget(btn, idx // cols, idx % cols)
-
-        rows = (len(shown) + cols - 1) // cols
-        host.setMinimumHeight(rows * (41 + 7) + 16)
+        self._append_emoji_batch(self.PAGE_SIZE)
         self._scroll.setWidget(host)
+        self._scroll.verticalScrollBar().setValue(0)
+
+    def _append_emoji_batch(self, count: int) -> int:
+        if self._grid is None or not _is_alive(self._grid_host):
+            return 0
+        start = self._rendered_count
+        end = min(len(self._pending_items), start + count)
+        if start >= end:
+            return 0
+
+        self._grid_host.setUpdatesEnabled(False)
+        try:
+            for idx in range(start, end):
+                emoji, kw = self._pending_items[idx]
+                btn = _HoverTileButton(hint=kw)
+                btn.setObjectName("EmojiTile")
+                btn.setFixedSize(41, 41)
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.setFocusPolicy(Qt.NoFocus)
+                nice_name = kw.split()[0].capitalize() if kw else "Emoji"
+                btn.setToolTip(f"{nice_name}  ({kw})")
+
+                cached = self.media.request_emoji(emoji)
+                if cached:
+                    self._apply_png_icon(btn, str(cached))
+                else:
+                    btn.setText(nice_name[:3])
+
+                btn.clicked.connect(lambda _c, em=emoji: self._on_pick(em))
+                btn.hovered.connect(self.hover_hint.emit)
+                self._tile_map[emoji] = btn
+                self._grid.addWidget(btn, idx // self.COLS, idx % self.COLS)
+
+            self._rendered_count = end
+            rows = (self._rendered_count + self.COLS - 1) // self.COLS
+            self._grid_host.setMinimumHeight(rows * (41 + 7) + 16)
+        finally:
+            self._grid_host.setUpdatesEnabled(True)
+        return end - start
+
+    def _on_scroll_changed(self, value: int) -> None:
+        sb = self._scroll.verticalScrollBar()
+        if sb.maximum() > 0 and value >= sb.maximum() - 160:
+            self._append_emoji_batch(self.PAGE_SIZE)
 
     @staticmethod
     def _apply_png_icon(btn: QPushButton, path: str) -> None:
         if not _is_alive(btn):
             return
-        pix = QPixmap(path)
-        if not pix.isNull():
+        ico = _EMOJI_ICON_CACHE.get(path)
+        if ico is not None:
             btn.setText("")
-            btn.setIcon(QIcon(pix))
+            btn.setIcon(ico)
             btn.setIconSize(QSize(26, 26))
 
     def _on_emoji_png_ready(self, emoji: str, path: str) -> None:
@@ -241,7 +389,7 @@ class EmojiTab(QWidget):
 
 
 class _ModernGifTile(QWidget):
-    """Sleek modern Discord/Windows 11 full-bleed rounded GIF tile (cover-cropped, hover scrim)."""
+    """Sleek full-bleed rounded GIF tile (cover-cropped, CacheNone memory-safe, hover scrim)."""
 
     clicked = pyqtSignal(object)
     favorite_toggled = pyqtSignal(object)
@@ -259,7 +407,7 @@ class _ModernGifTile(QWidget):
         self._hovered = False
         self._star_hovered = False
         self._movie: Optional[QMovie] = None
-        self._active = True
+        self._active = False
 
         self.setCursor(Qt.PointingHandCursor)
         self.setMouseTracking(True)
@@ -276,16 +424,14 @@ class _ModernGifTile(QWidget):
     def set_gif_file(self, path: str) -> None:
         if not _is_alive(self):
             return
-        if self._movie:
-            self._movie.stop()
-            self._movie.deleteLater()
-            self._movie = None
+        self.destroy_movie()
         movie = QMovie(path, parent=self)
         if not movie.isValid():
             movie.deleteLater()
             self.update()
             return
-        movie.setCacheMode(QMovie.CacheAll)
+        # CacheNone avoids decoding every frame into ARGB RAM (~50x-100x lower memory!)
+        movie.setCacheMode(QMovie.CacheNone)
         movie.frameChanged.connect(self._on_frame)
         self._movie = movie
         if self._active:
@@ -310,8 +456,19 @@ class _ModernGifTile(QWidget):
                 self._movie.setPaused(True)
 
     def stop_movie(self) -> None:
-        if self._movie:
+        self.set_playing(False)
+
+    def destroy_movie(self) -> None:
+        """Fully release QMovie buffers and file handle to prevent RAM retention."""
+        if self._movie is not None:
+            try:
+                self._movie.frameChanged.disconnect(self._on_frame)
+            except Exception:
+                pass
             self._movie.stop()
+            self._movie.setFileName("")
+            self._movie.deleteLater()
+            self._movie = None
 
     def set_favorite(self, is_fav: bool) -> None:
         if self._is_fav != is_fav:
@@ -358,12 +515,10 @@ class _ModernGifTile(QWidget):
         p.save()
         p.setClipPath(clip)
 
-        # Base dark card background
         p.fillRect(rect, QColor("#25252B"))
 
         pix = self._movie.currentPixmap() if self._movie else QPixmap()
         if not pix.isNull():
-            # Full-bleed center cover-crop (zero ugly black letterbox bars!)
             scaled = pix.scaled(
                 self.width(),
                 self.height(),
@@ -374,14 +529,12 @@ class _ModernGifTile(QWidget):
             sy = (scaled.height() - self.height()) // 2
             p.drawPixmap(0, 0, scaled, sx, sy, self.width(), self.height())
         else:
-            # Sleek minimal loading placeholder
             p.setPen(QColor("#858892"))
             font = QFont(p.font())
             font.setPixelSize(11)
             p.setFont(font)
             p.drawText(rect, Qt.AlignCenter, self.entry.title[:18])
 
-        # Modern translucent bottom gradient scrim + title on hover
         if self._hovered:
             scrim_h = 40.0
             scrim = QLinearGradient(0, self.height() - scrim_h, 0, self.height())
@@ -397,7 +550,6 @@ class _ModernGifTile(QWidget):
             text_rect = QRectF(9.0, self.height() - 23.0, self.width() - 18.0, 18.0)
             p.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, self.entry.title[:22])
 
-        # Floating translucent circular favorite pill (always visible if starred, else on hover)
         if self._is_fav or self._hovered:
             sr = self._star_rect()
             bg_alpha = 210 if self._star_hovered else 165
@@ -414,7 +566,6 @@ class _ModernGifTile(QWidget):
 
         p.restore()
 
-        # Crisp subtle edge or Fluent cyan highlight ring on hover
         if self._hovered:
             p.setPen(QPen(QColor(ACCENT), 1.6))
         else:
@@ -424,7 +575,7 @@ class _ModernGifTile(QWidget):
 
 
 class GifTab(QWidget):
-    """Modern full-bleed GIF picker: keyless live search + 10-by-10 infinite scroll + History + Favorites."""
+    """Modern full-bleed GIF picker: keyless search + 10-by-10 scroll + History + viewport-only animation."""
 
     paste_url_requested = pyqtSignal(str)
     paste_image_requested = pyqtSignal(str)
@@ -439,7 +590,7 @@ class GifTab(QWidget):
         super().__init__(parent)
         self.config = config
         self.media = media
-        self._mode = "browse"  # "browse" | "history" | "favorites"
+        self._mode = "browse"
         self._query = ""
         self._search_req_id = 0
         self._pool: List[GifEntry] = []
@@ -531,7 +682,6 @@ class GifTab(QWidget):
 
         lay.addLayout(top)
 
-        # Collapsible "+ Add custom GIF URL" bar
         self._add_bar = QFrame()
         self._add_bar.setObjectName("SettingsSection")
         self._add_bar.setVisible(False)
@@ -563,7 +713,6 @@ class GifTab(QWidget):
         self._scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
         lay.addWidget(self._scroll, 1)
 
-        # Subtle optional API key link (live search already works keyless!)
         self._api_link = QPushButton("Live search active · Optional: add KLIPY / GIPHY API key →")
         self._api_link.setCursor(Qt.PointingHandCursor)
         self._api_link.setFocusPolicy(Qt.NoFocus)
@@ -578,11 +727,31 @@ class GifTab(QWidget):
         self._sync_controls()
 
     def set_animations_active(self, active: bool) -> None:
-        """Pause all GIF animations when hidden or on another tab (0% idle CPU)."""
+        """Pause all GIF animations when hidden; only animate visible tiles when active."""
         self._playing = active
-        for tile in self._all_tiles:
-            if _is_alive(tile):
-                tile.set_playing(active)
+        self._sync_visible_movies()
+
+    def _sync_visible_movies(self) -> None:
+        """Viewport-only GIF animation: off-screen tiles stay paused to keep CPU & RAM minimal."""
+        if not self._playing:
+            for tile in self._all_tiles:
+                if _is_alive(tile):
+                    tile.set_playing(False)
+            return
+
+        sb = self._scroll.verticalScrollBar()
+        vp_h = max(360, self._scroll.viewport().height())
+        vis_top = sb.value() - 120
+        vis_bot = sb.value() + vp_h + 120
+
+        for idx, tile in enumerate(self._all_tiles):
+            if not _is_alive(tile):
+                continue
+            row = idx // 2
+            tile_top = row * (106 + 8)
+            tile_bot = tile_top + 106
+            in_view = (tile_bot >= vis_top) and (tile_top <= vis_bot)
+            tile.set_playing(in_view)
 
     def _sync_controls(self) -> None:
         self._browse_btn.setProperty("active", "true" if self._mode == "browse" else "false")
@@ -676,7 +845,7 @@ class GifTab(QWidget):
     def _reset_view(self) -> None:
         for old_tile in self._all_tiles:
             if _is_alive(old_tile):
-                old_tile.stop_movie()
+                old_tile.destroy_movie()
         self._all_tiles.clear()
         self._tiles_by_url.clear()
         self._pool.clear()
@@ -756,14 +925,11 @@ class GifTab(QWidget):
                 self._append_batch(self.PAGE_SIZE)
             return
 
-        # Browse / Discover mode:
         if not q and not self.config.gif_api_key.strip():
-            # Instant first 10 from local cached starter pack; scrolling fetches live trending!
             self._enqueue_entries(list(STARTER_GIFS))
             self._append_batch(self.PAGE_SIZE)
             self._update_footer_controls()
         else:
-            # Live search (works keyless OR with configured KLIPY/GIPHY key)
             self._show_status(f"Searching GIFs for “{self._query.strip()}”…" if q else "Loading GIFs…")
             self._fetch_next_remote_page()
 
@@ -789,7 +955,6 @@ class GifTab(QWidget):
             entry = self._pool[idx]
             local = self.media.request_gif_file(entry.preview_url)
             tile = _ModernGifTile(entry, entry.full_url in fav_urls, local)
-            tile.set_playing(self._playing)
             tile.clicked.connect(self._on_tile_clicked)
             tile.favorite_toggled.connect(self._on_toggle_fav)
             self._tiles_by_url.setdefault(entry.preview_url, []).append(tile)
@@ -800,6 +965,7 @@ class GifTab(QWidget):
         if self._grid_wrap and _is_alive(self._grid_wrap):
             rows = (self._rendered_count + 1) // 2
             self._grid_wrap.setMinimumHeight(rows * (106 + 8) if rows else 0)
+        self._sync_visible_movies()
         self._update_footer_controls()
         return added
 
@@ -867,12 +1033,9 @@ class GifTab(QWidget):
         self._remote_error = err
 
         added = self._enqueue_entries(results)
-        # If this page returned results, reveal up to 10 more right away
         if added > 0:
-            need = self.PAGE_SIZE
-            self._append_batch(need)
+            self._append_batch(self.PAGE_SIZE)
         elif self._rendered_count == 0:
-            # Offline / empty fallback: filter starter GIFs locally if any match
             q = self._query.strip().lower()
             local_matches = [
                 e for e in STARTER_GIFS if (not q or q in e.title.lower() or q in e.tags.lower())
@@ -883,13 +1046,13 @@ class GifTab(QWidget):
             else:
                 self._show_status(err or f"No GIFs found for “{self._query.strip()}”")
         elif has_more and not err:
-            # Page returned duplicates only — advance to next page once automatically
             self._fetch_next_remote_page()
             return
 
         self._update_footer_controls()
 
     def _on_scroll_changed(self, value: int) -> None:
+        self._sync_visible_movies()
         sb = self._scroll.verticalScrollBar()
         if sb.maximum() > 0 and value >= sb.maximum() - 120:
             self.load_more_batch()
@@ -898,7 +1061,6 @@ class GifTab(QWidget):
         """Append 10 more GIFs from buffer, or fetch the next remote page on scroll."""
         if self._rendered_count < len(self._pool):
             self._append_batch(self.PAGE_SIZE)
-            # Pre-fetch next remote page if buffer is running low in Discover/Search
             if (
                 self._mode == "browse"
                 and (len(self._pool) - self._rendered_count) < self.PAGE_SIZE
@@ -913,6 +1075,7 @@ class GifTab(QWidget):
         for tile in self._tiles_by_url.get(url, []):
             if _is_alive(tile):
                 tile.set_gif_file(path)
+        self._sync_visible_movies()
 
     def _on_toggle_fav(self, entry: GifEntry) -> None:
         exists = any(g.get("full_url") == entry.full_url for g in self.config.favorite_gifs)
@@ -937,7 +1100,6 @@ class GifTab(QWidget):
                     tile.set_favorite(is_fav)
 
     def _on_tile_clicked(self, entry: GifEntry) -> None:
-        # Record in GIF History (deduplicated, newest first)
         self.config.record_recent_gif(entry.to_dict())
         self._sync_controls()
         if self.config.gif_paste_mode == "image":
@@ -949,7 +1111,7 @@ class GifTab(QWidget):
 
 
 class KaomojiTab(QWidget):
-    """Categorized & searchable Kaomoji / ASCII art picker."""
+    """Categorized & fully searchable Kaomoji, Multi-line ASCII Art & Banner picker (194+ items)."""
 
     insert_requested = pyqtSignal(str)
     hover_hint = pyqtSignal(str)
@@ -959,9 +1121,14 @@ class KaomojiTab(QWidget):
         self.config = config
         self._category = "All"
         self._query = ""
-        self._all_items: List[Tuple[str, str]] = [
-            pair for items in KAOMOJI_CATEGORIES.values() for pair in items
+        # Precompute (art, keywords, category_lower) so search matches tags, category, AND text
+        self._indexed_items: List[Tuple[str, str, str]] = [
+            (art, kw, cat.lower())
+            for cat, items in KAOMOJI_CATEGORIES.items()
+            for art, kw in items
         ]
+        self._all_items: List[Tuple[str, str]] = [(a, kw) for a, kw, _ in self._indexed_items]
+        self._kw_by_art: Dict[str, str] = {a: kw for a, kw in self._all_items}
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -969,7 +1136,7 @@ class KaomojiTab(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        cat_bar = HorizontalPillBar()
+        self._cat_bar = HorizontalPillBar()
         self._cat_btns: Dict[str, QPushButton] = {}
         for cat in ("All", "Recent", *KAOMOJI_CATEGORIES.keys()):
             btn = QPushButton(cat)
@@ -978,8 +1145,8 @@ class KaomojiTab(QWidget):
             btn.setFocusPolicy(Qt.NoFocus)
             btn.clicked.connect(lambda _c, c=cat: self._set_category(c))
             self._cat_btns[cat] = btn
-            cat_bar.add_widget(btn)
-        lay.addWidget(cat_bar)
+            self._cat_bar.add_widget(btn)
+        lay.addWidget(self._cat_bar)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -997,6 +1164,8 @@ class KaomojiTab(QWidget):
     def _set_category(self, cat: str) -> None:
         self._category = cat
         self._sync_cats()
+        if cat in self._cat_btns:
+            self._cat_bar.ensure_widget_visible(self._cat_btns[cat])
         self.refresh(self._query)
 
     def set_query(self, query: str) -> None:
@@ -1009,9 +1178,17 @@ class KaomojiTab(QWidget):
         q = self._query.strip().lower()
 
         if q:
-            items = [(k, kw) for k, kw in self._all_items if q in kw.lower() or q in k.lower()]
+            tokens = q.split()
+            items = [
+                (art, kw)
+                for art, kw, cat_l in self._indexed_items
+                if all(t in kw.lower() or t in cat_l or t in art.lower() for t in tokens)
+            ]
         elif self._category == "Recent":
-            items = [(k, "recent") for k in self.config.recent_kaomojis]
+            items = [
+                (k, self._kw_by_art.get(k, "recent"))
+                for k in self.config.recent_kaomojis
+            ]
         elif self._category == "All":
             items = self._all_items
         else:
@@ -1025,31 +1202,79 @@ class KaomojiTab(QWidget):
         grid.setAlignment(Qt.AlignTop)
 
         if not items:
-            lbl = QLabel("No matching kaomojis")
+            lbl = QLabel("No matching kaomojis or ASCII art")
             lbl.setAlignment(Qt.AlignCenter)
             lbl.setStyleSheet("color: #858892; padding: 36px 12px;")
             grid.addWidget(lbl, 0, 0, 1, 2)
             self._scroll.setWidget(host)
             return
 
-        for idx, (kao, kw) in enumerate(items):
-            btn = QPushButton(kao)
-            btn.setObjectName("KaomojiTile")
-            btn.setFixedHeight(40)
+        row = 0
+        col = 0
+        row_h = 0
+        total_h = 14
+        pending_pair: Optional[Tuple[_HoverTileButton, int]] = None
+
+        def _flush_pair() -> None:
+            nonlocal row, col, row_h, total_h, pending_pair
+            if pending_pair is not None:
+                row += 1
+                col = 0
+                total_h += row_h + 8
+                row_h = 0
+                pending_pair = None
+
+        for art, kw in items:
+            lines = art.splitlines() or [art]
+            is_multiline = len(lines) > 1
+            max_line = max(len(ln) for ln in lines)
+            is_divider = (not is_multiline) and any(ch in art for ch in ("═", "─", "━", "▀", "▓", "«"))
+            is_full_width = is_divider or (max_line > 19)
+
+            if is_multiline:
+                h = max(62, len(lines) * 15 + 18)
+            else:
+                h = 40
+
+            btn = _HoverTileButton(hint=kw, text=art)
+            btn.setObjectName("AsciiArtTile" if is_multiline else "KaomojiTile")
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.setToolTip(kw)
-            btn.clicked.connect(lambda _c, text=kao: self._on_pick(text))
-            btn.enterEvent = lambda ev, k=kw, b=btn: (
-                self.hover_hint.emit(k),
-                QPushButton.enterEvent(b, ev),
-            )[-1]
-            grid.addWidget(btn, idx // 2, idx % 2)
+            btn.clicked.connect(lambda _c, text=art: self._on_pick(text))
+            btn.hovered.connect(self.hover_hint.emit)
 
-        rows = (len(items) + 1) // 2
-        host.setMinimumHeight(rows * (40 + 8) + 14)
+            if is_full_width:
+                _flush_pair()
+                btn.setFixedHeight(h)
+                grid.addWidget(btn, row, 0, 1, 2)
+                row += 1
+                total_h += h + 8
+            else:
+                if col == 0:
+                    btn.setFixedHeight(h)
+                    grid.addWidget(btn, row, 0)
+                    pending_pair = (btn, h)
+                    row_h = h
+                    col = 1
+                else:
+                    # Match heights of the two side-by-side tiles in this row!
+                    matched_h = max(row_h, h)
+                    if pending_pair is not None:
+                        pending_pair[0].setFixedHeight(matched_h)
+                    btn.setFixedHeight(matched_h)
+                    grid.addWidget(btn, row, 1)
+                    row += 1
+                    col = 0
+                    total_h += matched_h + 8
+                    row_h = 0
+                    pending_pair = None
+
+        _flush_pair()
+        host.setMinimumHeight(total_h)
         self._scroll.setWidget(host)
+        self._scroll.verticalScrollBar().setValue(0)
 
     def _on_pick(self, kao: str) -> None:
         self.config.record_recent("kaomojis", kao)
@@ -1067,9 +1292,12 @@ class SymbolsTab(QWidget):
         self.config = config
         self._category = "All"
         self._query = ""
-        self._all_items: List[Tuple[str, str]] = [
-            pair for items in SYMBOL_CATEGORIES.values() for pair in items
+        self._indexed_items: List[Tuple[str, str, str]] = [
+            (sym, name, cat.lower())
+            for cat, items in SYMBOL_CATEGORIES.items()
+            for sym, name in items
         ]
+        self._all_items: List[Tuple[str, str]] = [(s, n) for s, n, _ in self._indexed_items]
         self._name_by_sym: Dict[str, str] = {s: n for s, n in self._all_items}
         self._build_ui()
 
@@ -1078,7 +1306,7 @@ class SymbolsTab(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        cat_bar = HorizontalPillBar()
+        self._cat_bar = HorizontalPillBar()
         self._cat_btns: Dict[str, QPushButton] = {}
         short_labels = {"Checks & UI": "UI", "Punctuation": "Punct"}
         for cat in ("All", "Recent", *SYMBOL_CATEGORIES.keys()):
@@ -1088,8 +1316,8 @@ class SymbolsTab(QWidget):
             btn.setFocusPolicy(Qt.NoFocus)
             btn.clicked.connect(lambda _c, c=cat: self._set_category(c))
             self._cat_btns[cat] = btn
-            cat_bar.add_widget(btn)
-        lay.addWidget(cat_bar)
+            self._cat_bar.add_widget(btn)
+        lay.addWidget(self._cat_bar)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -1107,6 +1335,8 @@ class SymbolsTab(QWidget):
     def _set_category(self, cat: str) -> None:
         self._category = cat
         self._sync_cats()
+        if cat in self._cat_btns:
+            self._cat_bar.ensure_widget_visible(self._cat_btns[cat])
         self.refresh(self._query)
 
     def set_query(self, query: str) -> None:
@@ -1119,7 +1349,12 @@ class SymbolsTab(QWidget):
         q = self._query.strip().lower()
 
         if q:
-            items = [(s, n) for s, n in self._all_items if q in n.lower() or q == s]
+            tokens = q.split()
+            items = [
+                (s, n)
+                for s, n, cat_l in self._indexed_items
+                if q == s or all(t in n.lower() or t in cat_l for t in tokens)
+            ]
         elif self._category == "Recent":
             items = [(s, self._name_by_sym.get(s, "recent")) for s in self.config.recent_symbols]
         elif self._category == "All":
@@ -1144,22 +1379,20 @@ class SymbolsTab(QWidget):
             return
 
         for idx, (sym, name) in enumerate(items):
-            btn = QPushButton(sym)
+            btn = _HoverTileButton(hint=name.title(), text=sym)
             btn.setObjectName("SymbolTile")
             btn.setFixedSize(47, 42)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.setToolTip(name.title())
             btn.clicked.connect(lambda _c, ch=sym: self._on_pick(ch))
-            btn.enterEvent = lambda ev, n=name, b=btn: (
-                self.hover_hint.emit(n.title()),
-                QPushButton.enterEvent(b, ev),
-            )[-1]
+            btn.hovered.connect(self.hover_hint.emit)
             grid.addWidget(btn, idx // cols, idx % cols)
 
         rows = (len(items) + cols - 1) // cols
         host.setMinimumHeight(rows * (42 + 7) + 14)
         self._scroll.setWidget(host)
+        self._scroll.verticalScrollBar().setValue(0)
 
     def _on_pick(self, sym: str) -> None:
         self.config.record_recent("symbols", sym)

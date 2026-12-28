@@ -50,16 +50,37 @@ _DISCOVER_TOPICS = (
 )
 
 
-def _http_get_bytes(url: str, timeout: float = 8.0, web_ua: bool = False) -> Optional[bytes]:
+def _http_get_bytes(
+    url: str,
+    timeout: float = 8.0,
+    web_ua: bool = False,
+    max_bytes: int = 10 * 1024 * 1024,
+) -> Optional[bytes]:
     ua = WEB_USER_AGENT if web_ua else USER_AGENT
-    req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept-Language": "en-US,en;q=0.9"})
+    req = urllib.request.Request(
+        url, headers={"User-Agent": ua, "Accept-Language": "en-US,en;q=0.9"}
+    )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if resp.status == 200:
-                return resp.read()
+            if resp.status != 200:
+                return None
+            # Reject oversized responses before buffering unboundedly into RAM
+            cl = resp.headers.get("Content-Length")
+            if cl and cl.isdigit() and int(cl) > max_bytes:
+                return None
+            chunks = []
+            total = 0
+            while True:
+                buf = resp.read(65536)
+                if not buf:
+                    break
+                total += len(buf)
+                if total > max_bytes:
+                    return None
+                chunks.append(buf)
+            return b"".join(chunks)
     except Exception:
         return None
-    return None
 
 
 def _slugify_query(query: str) -> str:
@@ -360,7 +381,9 @@ class MediaLoader(QObject):
         cp = emoji_to_twemoji_codepoint(emoji)
         dest = self._emoji_dir / f"{cp}.png"
         try:
-            data = _http_get_bytes(TWEMOJI_CDN.format(cp=cp), timeout=6.0)
+            data = _http_get_bytes(
+                TWEMOJI_CDN.format(cp=cp), timeout=6.0, max_bytes=512 * 1024
+            )
             if data and data.startswith(b"\x89PNG"):
                 tmp = dest.with_suffix(".tmp")
                 tmp.write_bytes(data)
@@ -409,7 +432,7 @@ class MediaLoader(QObject):
     def _download_gif(self, url: str) -> None:
         dest = self._gif_cache_path(url)
         try:
-            data = _http_get_bytes(url, timeout=9.0)
+            data = _http_get_bytes(url, timeout=9.0, max_bytes=10 * 1024 * 1024)
             if data and len(data) > 100:
                 tmp = dest.with_suffix(".tmp")
                 tmp.write_bytes(data)

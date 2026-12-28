@@ -288,6 +288,23 @@ QPushButton#KaomojiTile:hover {{
     border: 1px solid rgba(96, 205, 255, 0.48);
 }}
 
+QPushButton#AsciiArtTile {{
+    background-color: {SURFACE_CARD};
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 9px;
+    color: {TEXT_PRIMARY};
+    font-family: "DejaVu Sans Mono", "Inconsolata", "Liberation Mono", monospace;
+    font-size: 11px;
+    padding: 8px 10px;
+    text-align: left;
+}}
+QPushButton#AsciiArtTile:hover {{
+    background-color: {SURFACE_CARD_HOVER};
+    border: 1px solid rgba(96, 205, 255, 0.55);
+    color: #FFFFFF;
+}}
+
 QPushButton#SymbolTile {{
     background-color: {SURFACE_CARD};
     border: 1px solid rgba(255, 255, 255, 0.075);

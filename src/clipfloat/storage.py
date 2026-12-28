@@ -458,6 +458,13 @@ class ClipboardStore:
         self._delete_blob_file(blob)
         return True
 
+    def checkpoint_wal(self) -> None:
+        """Truncate SQLite WAL file so disk & mapped memory don't grow unboundedly."""
+        try:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        except sqlite3.Error:
+            pass
+
     def delete_items(self, item_ids: Iterable[int]) -> int:
         ids = list(item_ids)
         if not ids:
@@ -474,6 +481,8 @@ class ClipboardStore:
         self.conn.commit()
         for b in blobs:
             self._delete_blob_file(b)
+        if cur.rowcount and cur.rowcount >= 20:
+            self.checkpoint_wal()
         return cur.rowcount
 
     def clear_unpinned(self) -> int:
@@ -487,6 +496,7 @@ class ClipboardStore:
         self.conn.commit()
         for b in blobs:
             self._delete_blob_file(b)
+        self.checkpoint_wal()
         return cur.rowcount
 
     def clear_all(self) -> int:
@@ -500,6 +510,7 @@ class ClipboardStore:
         self.conn.commit()
         for b in blobs:
             self._delete_blob_file(b)
+        self.checkpoint_wal()
         return cur.rowcount
 
     def enforce_limits(self, config: ClipFloatConfig) -> int:

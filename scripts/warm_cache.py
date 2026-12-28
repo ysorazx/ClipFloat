@@ -16,11 +16,6 @@ import hashlib
 
 
 def main() -> int:
-    cfg = ClipFloatConfig.load()
-    if cfg.window_opacity < 0.97:
-        cfg.window_opacity = 0.98
-        cfg.save()
-
     emoji_dir = get_emoji_cache_dir()
     gif_dir = get_gif_cache_dir()
 
@@ -31,9 +26,11 @@ def main() -> int:
         dest = emoji_dir / f"{cp}.png"
         if dest.is_file() and dest.stat().st_size > 100:
             return True
-        data = _http_get_bytes(TWEMOJI_CDN.format(cp=cp), timeout=5.0)
+        data = _http_get_bytes(TWEMOJI_CDN.format(cp=cp), timeout=5.0, max_bytes=512 * 1024)
         if data and data.startswith(b"\x89PNG"):
-            dest.write_bytes(data)
+            tmp = dest.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(dest)
             return True
         return False
 
@@ -42,15 +39,17 @@ def main() -> int:
         dest = gif_dir / f"{digest}.gif"
         if dest.is_file() and dest.stat().st_size > 100:
             return True
-        data = _http_get_bytes(url, timeout=8.0)
+        data = _http_get_bytes(url, timeout=8.0, max_bytes=10 * 1024 * 1024)
         if data and len(data) > 100:
-            dest.write_bytes(data)
+            tmp = dest.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(dest)
             return True
         return False
 
     ok_em = 0
     ok_gif = 0
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    with ThreadPoolExecutor(max_workers=24) as pool:
         futs_em = [pool.submit(_fetch_emoji, e) for e in all_emojis]
         futs_gif = [pool.submit(_fetch_gif, g.preview_url) for g in STARTER_GIFS]
         for f in as_completed(futs_em):

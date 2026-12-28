@@ -328,6 +328,12 @@ class DumpDrawer(QFrame):
         if self._current_count > 0:
             self.copy_all_requested.emit(self._current_text, self._current_count)
 
+    def clear_buffers(self) -> None:
+        """Release cached merged dump text & preview widget memory when drawer closes."""
+        self._current_text = ""
+        self._current_count = 0
+        self._preview.clear()
+
 
 class SettingsDrawer(QFrame):
     """Inline Fluent settings drawer for limits, hotkeys, GIF API, quota, security & updates."""
@@ -1058,6 +1064,10 @@ class EditDrawer(QFrame):
         self._editor.setPlainText(item.text_content or "")
         self._editor.setFocus()
 
+    def clear_buffers(self) -> None:
+        self._item_id = -1
+        self._editor.clear()
+
     def _emit_save(self, paste_after: bool) -> None:
         if self._item_id > 0:
             self.save_requested.emit(self._item_id, self._editor.toPlainText(), paste_after)
@@ -1131,3 +1141,10 @@ class ImagePreviewDrawer(QFrame):
                 self._img_lbl.setPixmap(scaled)
                 return
         self._img_lbl.setText("Image file missing")
+
+    def clear_preview(self) -> None:
+        """Release full-resolution lightbox QPixmap when closing preview drawer."""
+        self._item_id = -1
+        self._img_lbl.clear()
+        self._img_lbl.setPixmap(QPixmap())
+        self._meta_lbl.setText("")
