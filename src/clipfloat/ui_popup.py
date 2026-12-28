@@ -45,7 +45,102 @@ from .styles import ACCENT, APP_QSS, PIN_GOLD
 from .ui_cards import ClipboardCard
 from .ui_drawers import DumpDrawer, EditDrawer, ImagePreviewDrawer, SettingsDrawer
 from .ui_tabs import EmojiTab, GifTab, HorizontalPillBar, KaomojiTab, SymbolsTab
+from .updater import UpdateCheckResult
 from .x11_bridge import X11Bridge, compute_popup_position
+
+
+class _SettingsIconButton(QPushButton):
+    """Header Settings button with a sleek top-right update notification dot."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._has_badge = False
+        self.setObjectName("HeaderIconBtn")
+        self.setIcon(svg_icon("settings", color="#D4D6DC", size=17))
+        self.setIconSize(QSize(17, 17))
+        self.setToolTip("Settings & History Limit (Ctrl+,)")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    @property
+    def has_badge(self) -> bool:
+        return self._has_badge
+
+    def set_badge(self, active: bool) -> None:
+        active = bool(active)
+        if self._has_badge != active:
+            self._has_badge = active
+            self.setToolTip(
+                "Settings · Update available! (Ctrl+,)"
+                if active
+                else "Settings & History Limit (Ctrl+,)"
+            )
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._has_badge:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            # Crisp dark cutout ring + glowing cyan update dot in top-right corner
+            cx = self.width() - 6.5
+            cy = 6.5
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#26262C"))
+            p.drawEllipse(QRectF(cx - 4.8, cy - 4.8, 9.6, 9.6))
+            p.setBrush(QColor(ACCENT))
+            p.drawEllipse(QRectF(cx - 3.3, cy - 3.3, 6.6, 6.6))
+            p.end()
+
+
+class _PrivacyCurtain(QFrame):
+    """Opaque overlay shielding clipboard content when Anti-Screenshot mode triggers."""
+
+    reveal_requested = pyqtSignal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet(
+            "QFrame { background-color: rgba(20, 20, 25, 252); border-radius: 10px; "
+            "border: 1px solid rgba(96, 205, 255, 0.30); }"
+        )
+        lay = QVBoxLayout(self)
+        lay.setAlignment(Qt.AlignCenter)
+        lay.setSpacing(8)
+        lay.setContentsMargins(24, 24, 24, 24)
+
+        ico = QLabel()
+        ico.setAlignment(Qt.AlignCenter)
+        ico.setPixmap(render_svg_pixmap("eye", ACCENT, 26))
+        ico.setStyleSheet("background: transparent; border: none;")
+        lay.addWidget(ico)
+
+        self._title = QLabel("Privacy Shield Active")
+        self._title.setAlignment(Qt.AlignCenter)
+        self._title.setStyleSheet(
+            "color: #F3F3F3; font-size: 13px; font-weight: 700; background: transparent; border: none;"
+        )
+        lay.addWidget(self._title)
+
+        self._sub = QLabel("Hover or click to reveal clipboard content")
+        self._sub.setAlignment(Qt.AlignCenter)
+        self._sub.setWordWrap(True)
+        self._sub.setStyleSheet(
+            "color: #9A9DA8; font-size: 11px; background: transparent; border: none;"
+        )
+        lay.addWidget(self._sub)
+        self.hide()
+
+    def set_reason(self, subtitle: str) -> None:
+        self._sub.setText(subtitle)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.reveal_requested.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class _MasterTabButton(QPushButton):
@@ -224,6 +319,12 @@ class ClipFloatPopup(QWidget):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self._clear_toast)
 
+        self._shield_tick = 0
+        self._shield_revealed_tool = ""
+        self._shield_timer = QTimer(self)
+        self._shield_timer.setInterval(70)
+        self._shield_timer.timeout.connect(self._poll_anti_screenshot)
+
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -285,7 +386,7 @@ class ClipFloatPopup(QWidget):
         self._keep_btn.clicked.connect(self._toggle_keep_open)
         hdr.addWidget(self._keep_btn)
 
-        self._settings_btn = self._header_btn("settings", "#D4D6DC", "Settings & History Limit (Ctrl+,)")
+        self._settings_btn = _SettingsIconButton()
         self._settings_btn.clicked.connect(self.open_settings_drawer)
         hdr.addWidget(self._settings_btn)
 
@@ -440,6 +541,7 @@ class ClipFloatPopup(QWidget):
         self._settings_drawer.clear_unpinned_requested.connect(self._on_clear_unpinned)
         self._settings_drawer.clear_all_requested.connect(self._on_clear_all)
         self._settings_drawer.restart_after_update_requested.connect(self.restart_requested.emit)
+        self._settings_drawer.update_badge_changed.connect(self._settings_btn.set_badge)
         self._stack.addWidget(self._settings_drawer)
 
         # Page 3: Edit Drawer
@@ -488,6 +590,10 @@ class ClipFloatPopup(QWidget):
         footer_row.addWidget(self._size_grip, 0, Qt.AlignBottom | Qt.AlignRight)
 
         surf_lay.addLayout(footer_row)
+
+        # Anti-Screenshot Privacy Curtain overlay (child of surface, covers content below header)
+        self._privacy_curtain = _PrivacyCurtain(self._surface)
+        self._privacy_curtain.reveal_requested.connect(self._reveal_privacy_curtain)
 
         self._sync_filter_pills()
         self._sync_master_tabs()
@@ -628,6 +734,7 @@ class ClipFloatPopup(QWidget):
             pass
 
         self._sync_gif_playback()
+        self._sync_anti_screenshot_guard(on_open=True)
 
         self._fade_anim.stop()
         self._fade_anim.setStartValue(0.0)
@@ -637,12 +744,71 @@ class ClipFloatPopup(QWidget):
         if not open_dump:
             self._search.setFocus()
 
+    def set_update_available(self, res: UpdateCheckResult) -> None:
+        """Show/hide top-right update dot on Settings icon and sync Settings drawer status."""
+        self._settings_btn.set_badge(res.ok and res.update_available)
+        self._settings_drawer.apply_update_check_result(res)
+
+    def _layout_privacy_curtain(self) -> None:
+        if hasattr(self, "_privacy_curtain"):
+            self._privacy_curtain.setGeometry(
+                8, 60, max(0, self._surface.width() - 16), max(0, self._surface.height() - 68)
+            )
+            self._privacy_curtain.raise_()
+
+    def _show_privacy_curtain(self, reason: str) -> None:
+        self._layout_privacy_curtain()
+        self._privacy_curtain.set_reason(reason)
+        self._privacy_curtain.show()
+        self._privacy_curtain.raise_()
+
+    def _reveal_privacy_curtain(self) -> None:
+        self._privacy_curtain.hide()
+        tool = self.x11.detect_active_screenshot_tool() if self.config.anti_screenshot else None
+        if tool:
+            self._shield_revealed_tool = tool
+
+    def _sync_anti_screenshot_guard(self, on_open: bool = False) -> None:
+        if not self.config.anti_screenshot or not self.isVisible():
+            self._shield_timer.stop()
+            if hasattr(self, "_privacy_curtain"):
+                self._privacy_curtain.hide()
+            return
+        if on_open:
+            self._shield_revealed_tool = ""
+            tool = self.x11.detect_active_screenshot_tool()
+            if tool:
+                self._show_privacy_curtain(
+                    f"Screen capture tool active ({tool}) — click to reveal"
+                )
+            else:
+                self._privacy_curtain.hide()
+        if not self._shield_timer.isActive():
+            self._shield_timer.start()
+
+    def _poll_anti_screenshot(self) -> None:
+        if not self.isVisible() or not self.config.anti_screenshot:
+            self._shield_timer.stop()
+            return
+        if self.x11.is_printscreen_pressed():
+            self.dismiss()
+            return
+        self._shield_tick += 1
+        if self._shield_tick % 3 == 0:
+            tool = self.x11.detect_active_screenshot_tool()
+            if tool and tool != self._shield_revealed_tool:
+                self.dismiss()
+
     def showEvent(self, event) -> None:
         self._shown_at = time.monotonic()
         super().showEvent(event)
         self._sync_gif_playback()
+        self._sync_anti_screenshot_guard(on_open=True)
 
     def hideEvent(self, event) -> None:
+        self._shield_timer.stop()
+        if hasattr(self, "_privacy_curtain"):
+            self._privacy_curtain.hide()
         self._gif_tab.set_animations_active(False)
         super().hideEvent(event)
 
@@ -722,8 +888,9 @@ class ClipFloatPopup(QWidget):
     def _update_footer(self) -> None:
         total, unpinned, pinned = self.store.counts()
         limit_str = "∞" if self.config.max_history == 0 else str(self.config.max_history)
+        pin_lim = "∞" if self.config.max_pinned == 0 else str(self.config.max_pinned)
         if self.config.protect_pinned:
-            txt = f"{unpinned} / {limit_str}" + (f" (+{pinned} pinned)" if pinned else "")
+            txt = f"{unpinned} / {limit_str}" + (f" · {pinned}/{pin_lim} pinned" if pinned else "")
         else:
             txt = f"{total} / {limit_str} items"
         if self.paused:
@@ -822,11 +989,17 @@ class ClipFloatPopup(QWidget):
     def _pin_selected(self) -> None:
         if not self._selected_ids:
             return
-        self.store.set_pinned(self._selected_ids, True)
-        cnt = len(self._selected_ids)
+        changed, skipped = self.store.set_pinned(
+            self._selected_ids, True, max_pinned=self.config.max_pinned
+        )
         self._selected_ids.clear()
         self.refresh_list()
-        self.show_toast(f"Pinned {cnt} item(s)")
+        if skipped > 0:
+            self.show_toast(
+                f"Pinned {changed} ({skipped} skipped — {self.config.max_pinned} pin limit)"
+            )
+        else:
+            self.show_toast(f"Pinned {changed} item(s)")
 
     def _delete_selected(self) -> None:
         if not self._selected_ids:
@@ -849,7 +1022,15 @@ class ClipFloatPopup(QWidget):
         self.show_toast("Copied to clipboard")
 
     def _on_card_pin(self, item_id: int) -> None:
-        updated = self.store.toggle_pin(item_id)
+        updated, hit_limit = self.store.try_toggle_pin(
+            item_id, max_pinned=self.config.max_pinned
+        )
+        if hit_limit:
+            self.show_toast(
+                f"Pin limit reached ({self.config.max_pinned} max — raise in Settings)",
+                2800,
+            )
+            return
         if updated:
             self.store.enforce_limits(self.config)
             self.refresh_list()
@@ -1041,12 +1222,15 @@ class ClipFloatPopup(QWidget):
 
     def _on_settings_updated(self) -> None:
         self.store.enforce_limits(self.config)
+        self.media.set_gif_cache_limit_mb(self.config.max_gif_cache_mb)
         self.refresh_list()
         self._update_hints()
+        self._sync_anti_screenshot_guard(on_open=False)
         _, unpinned, pinned = self.store.counts()
         self._settings_drawer.refresh(unpinned, pinned, self.store.image_cache_bytes())
         lim = "∞" if self.config.max_history == 0 else str(self.config.max_history)
-        self.show_toast(f"Saved (limit: {lim})")
+        plim = "∞" if self.config.max_pinned == 0 else str(self.config.max_pinned)
+        self.show_toast(f"Saved (history: {lim} · pins: {plim})")
 
     def _on_clear_unpinned(self) -> None:
         removed = self.store.clear_unpinned()
@@ -1209,6 +1393,7 @@ class ClipFloatPopup(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._layout_privacy_curtain()
         if not self._user_resizing:
             return
         w = self.width() - self.SHADOW_MARGIN * 2
@@ -1217,14 +1402,26 @@ class ClipFloatPopup(QWidget):
             self.config.window_width = w
             self.config.window_height = h
 
+    def enterEvent(self, event) -> None:
+        if (
+            self.config.anti_screenshot
+            and hasattr(self, "_privacy_curtain")
+            and self._privacy_curtain.isVisible()
+            and not self.x11.detect_active_screenshot_tool()
+        ):
+            self._privacy_curtain.hide()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self.config.anti_screenshot and self.keep_open and self.isVisible() and not self._modal_open:
+            self._show_privacy_curtain("Hover or click to reveal clipboard content")
+        super().leaveEvent(event)
+
     def changeEvent(self, event) -> None:
         if event.type() == QEvent.ActivationChange:
-            if (
-                not self.isActiveWindow()
-                and self.isVisible()
-                and not self.keep_open
-                and not self._modal_open
-                and (time.monotonic() - self._shown_at) > 0.22
-            ):
-                self.dismiss()
+            if not self.isActiveWindow() and self.isVisible() and not self._modal_open:
+                if self.config.anti_screenshot and (time.monotonic() - self._shown_at) > 0.12:
+                    self.dismiss()
+                elif not self.keep_open and (time.monotonic() - self._shown_at) > 0.22:
+                    self.dismiss()
         super().changeEvent(event)

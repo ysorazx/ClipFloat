@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import colorsys
+import math
 import os
 import re
+from collections import Counter
 from typing import Optional, Tuple
 
 HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
@@ -24,6 +26,139 @@ CODE_PATTERNS = [
     re.compile(r"^\s*(?:git|docker|kubectl|gcc|g\+\+|clang|make|cmake|cargo|npm|pip3?|python3?|chmod|chown|curl|ssh|scp|rsync|grep|awk|sed|find|systemctl|xprop|gsettings)\s+", re.MULTILINE),
     re.compile(r"(?:=>|->|::|!==|===|\{\s*\n|\n\s*\}|;\s*$)", re.MULTILINE),
 ]
+
+BROWSER_APP_TOKENS = (
+    "firefox",
+    "zen",
+    "navigator",
+    "chrome",
+    "chromium",
+    "brave",
+    "vivaldi",
+    "opera",
+    "edge",
+    "librewolf",
+    "waterfox",
+    "floorp",
+    "epiphany",
+    "falkon",
+)
+
+SENSITIVE_TITLE_KEYWORDS = (
+    "about:logins",
+    "logins and passwords",
+    "passwords —",
+    "passwords - ",
+    "password manager",
+    "google password manager",
+    "saved passwords",
+    "bitwarden",
+    "1password",
+    "proton pass",
+    "lastpass",
+    "dashlane",
+    "nordpass",
+    "keeper vault",
+    "vaultwarden",
+    "keeweb",
+    "enpass",
+    "roboform",
+    "icloud passwords",
+)
+
+_EXPLICIT_SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+    re.compile(r"^(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}$"),
+    re.compile(r"^github_pat_[A-Za-z0-9_]{20,}$"),
+    re.compile(r"^glpat-[A-Za-z0-9_-]{20,}$"),
+    re.compile(r"^sk(?:_live|_test|-proj|-ant)-[A-Za-z0-9_-]{16,}$"),
+    re.compile(r"^xox[baprs]-[A-Za-z0-9-]{16,}$"),
+    re.compile(r"^AKIA[0-9A-Z]{16}$"),
+    re.compile(r"^AIzaSy[0-9A-Za-z_-]{33}$"),
+)
+
+_HEX_OR_UUID_RE = re.compile(r"^[0-9a-fA-F-]+$")
+_SIMPLE_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+_VERSION_RE = re.compile(r"^v?\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$")
+
+
+def is_browser_app(source_app: str) -> bool:
+    low = (source_app or "").lower()
+    return any(tok in low for tok in BROWSER_APP_TOKENS)
+
+
+def is_sensitive_window_title(title: str) -> bool:
+    """Detect browser password manager pages and web vaults from X11 window titles."""
+    low = (title or "").strip().lower()
+    if not low:
+        return False
+    return any(kw in low for kw in SENSITIVE_TITLE_KEYWORDS)
+
+
+def _shannon_entropy(s: str) -> float:
+    if not s:
+        return 0.0
+    counts = Counter(s)
+    n = len(s)
+    return -sum((c / n) * math.log2(c / n) for c in counts.values())
+
+
+def looks_like_password_or_secret(text: str, from_browser: bool = False) -> bool:
+    """Detect private keys, API tokens, and generated passwords with low false positives."""
+    s = (text or "").strip()
+    if not s:
+        return False
+
+    for pat in _EXPLICIT_SECRET_PATTERNS:
+        if pat.search(s):
+            return True
+
+    # Generated passwords are single tokens without whitespace
+    if len(s) < 8 or len(s) > 64 or any(ch.isspace() for ch in s):
+        return False
+
+    # Exclude common benign structured tokens
+    if "://" in s or s.startswith(("/", "~/", "./", "../")) or parse_color_hex(s) is not None:
+        return False
+    if _HEX_OR_UUID_RE.match(s) or _SIMPLE_EMAIL_RE.match(s) or _VERSION_RE.match(s):
+        return False
+    if any(tok in s for tok in ("()", "[]", "{}", "->", "=>", "::", "==", "!=", ";")):
+        return False
+    # Exclude normal file paths / filenames with extensions like report_2026.pdf
+    if "/" in s and s.count("/") >= 2:
+        return False
+
+    has_upper = any(c.isupper() for c in s)
+    has_lower = any(c.islower() for c in s)
+    has_digit = any(c.isdigit() for c in s)
+    has_symbol = any(not c.isalnum() for c in s)
+    classes = int(has_upper) + int(has_lower) + int(has_digit) + int(has_symbol)
+
+    if classes < 3:
+        return False
+
+    entropy = _shannon_entropy(s)
+
+    # Strong 4-class generated password (any app, e.g. k9#Tm2!vQ8xP4$nR)
+    if classes == 4 and len(s) >= 10 and entropy >= 3.2:
+        return True
+
+    # Browser-copied 3-class generated password (e.g. Xy7mP9qR2vK8wL4z or pass-9#kM2!zQ)
+    if from_browser and len(s) >= 12 and entropy >= 3.5:
+        if has_symbol:
+            # Exclude snake_case / kebab-case identifiers with only '_' or '-' and a trailing number
+            non_ident_syms = [c for c in s if not c.isalnum() and c not in ("_", "-", ".")]
+            if non_ident_syms:
+                return True
+        # Mixed upper + lower + scattered digits (at least 2 separate digit/non-digit transitions inside)
+        if has_upper and has_lower and has_digit:
+            transitions = sum(
+                1 for a, b in zip(s, s[1:]) if a.isdigit() != b.isdigit()
+            )
+            if transitions >= 3:
+                return True
+
+    return False
 
 
 def parse_color_hex(text: str) -> Optional[str]:

@@ -8,11 +8,12 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
 
-from PyQt5.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QRectF, Qt, QTimer
+from PyQt5.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
     QClipboard,
     QColor,
@@ -27,7 +28,12 @@ from PyQt5.QtGui import (
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QAction, QApplication, QHBoxLayout, QLabel, QMenu, QSystemTrayIcon, QWidget
 
-from .classifier import format_dump_text
+from .classifier import (
+    format_dump_text,
+    is_browser_app,
+    is_sensitive_window_title,
+    looks_like_password_or_secret,
+)
 from .config import ClipFloatConfig, format_hotkey_label, get_boot_id, get_socket_path
 from .hotkey_manager import register_dump_hotkey, register_gnome_hotkey
 from .icons import render_svg_pixmap
@@ -35,14 +41,20 @@ from .media_loader import MediaLoader
 from .storage import ClipboardItem, ClipboardStore
 from .styles import ACCENT, SUCCESS
 from .ui_popup import ClipFloatPopup
+from .updater import UpdateCheckResult, apply_https_update, check_for_updates
 from .x11_bridge import X11Bridge, compute_popup_position, is_matching_app
 
 
 PASSWORD_MIME_HINTS = (
     "x-kde-passwordmanagerhint",
     "application/x-password",
+    "text/x-password",
     "application/x-keepass",
     "x-special/gnome-copied-password",
+    "org.nspasteboard.concealedtype",
+    "org.freedesktop.portal.secret",
+    "application/x-secret",
+    "x-sensitive",
 )
 
 
@@ -159,7 +171,10 @@ class _CursorToast(QWidget):
 
 
 class ClipFloatDaemon(QObject):
-    """Coordinates clipboard watching, persistence, IPC, global Quick-Dump, and floating UI."""
+    """Coordinates clipboard watching, persistence, IPC, global Quick-Dump, updates, and popup UI."""
+
+    _boot_update_checked = pyqtSignal(object, int)
+    _auto_update_finished = pyqtSignal(bool, str)
 
     def __init__(self, app: QApplication) -> None:
         super().__init__()
@@ -167,8 +182,9 @@ class ClipFloatDaemon(QObject):
         self.config = ClipFloatConfig.load()
         self.store = ClipboardStore()
         self.x11 = X11Bridge()
-        self.media = MediaLoader()
+        self.media = MediaLoader(max_gif_cache_mb=self.config.max_gif_cache_mb)
 
+        self._is_new_boot = False
         self._handle_boot_policy()
         self.store.enforce_limits(self.config)
 
@@ -176,8 +192,12 @@ class ClipFloatDaemon(QObject):
         self._ignore_until = 0.0
         self._last_internal_hash = ""
         self._last_owner_win = 0
+        self._skip_persist_owner = 0
         self._prev_win = 0
         self._prev_class = ""
+
+        self._boot_update_checked.connect(self._on_boot_update_checked)
+        self._auto_update_finished.connect(self._on_auto_update_finished)
 
         self._toast = _CursorToast()
 
@@ -226,14 +246,50 @@ class ClipFloatDaemon(QObject):
         # Seed current clipboard on startup
         QTimer.singleShot(300, self._capture_clipboard)
 
+        # Automatic update check after every reboot (waits for network to settle)
+        if self._is_new_boot and self.config.auto_check_updates_on_boot:
+            QTimer.singleShot(18000, lambda: self._schedule_boot_update_check(attempt=1))
+
     def _handle_boot_policy(self) -> None:
         cur_boot = get_boot_id()
-        if cur_boot and self.config.last_boot_id and cur_boot != self.config.last_boot_id:
+        prev_boot = self.config.last_boot_id
+        if cur_boot and prev_boot and cur_boot != prev_boot:
+            self._is_new_boot = True
             if self.config.clear_unpinned_on_boot:
                 self.store.clear_unpinned()
-        if cur_boot and cur_boot != self.config.last_boot_id:
+        elif cur_boot and not prev_boot:
+            self._is_new_boot = True
+        if cur_boot and cur_boot != prev_boot:
             self.config.last_boot_id = cur_boot
             self.config.save()
+
+    def _schedule_boot_update_check(self, attempt: int = 1) -> None:
+        def _worker() -> None:
+            res = check_for_updates(timeout=8.0)
+            self._boot_update_checked.emit(res, attempt)
+
+        threading.Thread(target=_worker, daemon=True, name="clipfloat-boot-update").start()
+
+    def _on_boot_update_checked(self, res: UpdateCheckResult, attempt: int) -> None:
+        if not res.ok:
+            if attempt == 1:
+                QTimer.singleShot(45000, lambda: self._schedule_boot_update_check(attempt=2))
+            return
+
+        self.popup.set_update_available(res)
+        if res.update_available and self.config.auto_update:
+            sha = res.remote_commit
+
+            def _apply_worker() -> None:
+                ok, msg = apply_https_update(remote_commit=sha)
+                self._auto_update_finished.emit(ok, msg)
+
+            threading.Thread(target=_apply_worker, daemon=True, name="clipfloat-auto-upd").start()
+
+    def _on_auto_update_finished(self, ok: bool, msg: str) -> None:
+        if ok:
+            self._toast.show_message(f"{msg} — restarting", self.x11, ok=True, duration_ms=1800)
+            QTimer.singleShot(300, self.restart_in_place)
 
     def _start_ipc_server(self) -> None:
         sock_path = get_socket_path()
@@ -387,7 +443,9 @@ class ClipFloatDaemon(QObject):
             return
         owner = self.x11.get_clipboard_owner_window()
         if owner == 0 and self._last_owner_win != 0:
-            if self.config.enable_x11_persistence and not self.paused:
+            if self._last_owner_win == self._skip_persist_owner:
+                self._skip_persist_owner = 0
+            elif self.config.enable_x11_persistence and not self.paused:
                 latest = self.store.get_latest_item()
                 if latest:
                     self._push_item_to_clipboard(latest)
@@ -400,13 +458,32 @@ class ClipFloatDaemon(QObject):
                 self._clip_timer.start(80)
         self._last_owner_win = owner
 
-    def _is_sensitive_source(self, formats: list[str], source_app: str) -> bool:
+    def _is_sensitive_source(
+        self,
+        formats: list[str],
+        source_app: str,
+        source_title: str = "",
+        raw_text: str = "",
+        mime=None,
+    ) -> bool:
         lower_fmts = [f.lower() for f in formats]
         for hint in PASSWORD_MIME_HINTS:
-            if any(hint in f for f in lower_fmts):
-                return True
+            for orig, lf in zip(formats, lower_fmts):
+                if hint in lf:
+                    if hint == "x-kde-passwordmanagerhint" and mime is not None:
+                        val = bytes(mime.data(orig)).decode("utf-8", errors="ignore").strip().lower()
+                        if val in ("false", "0", "public", "none"):
+                            continue
+                    return True
         if is_matching_app(source_app, self.config.ignored_apps):
             return True
+        if self.config.block_browser_passwords:
+            if is_sensitive_window_title(source_title):
+                return True
+            if raw_text and looks_like_password_or_secret(
+                raw_text, from_browser=is_browser_app(source_app)
+            ):
+                return True
         return False
 
     def _capture_clipboard(self) -> None:
@@ -418,7 +495,9 @@ class ClipFloatDaemon(QObject):
             return
 
         formats = list(mime.formats())
+        owner_win = self.x11.get_clipboard_owner_window()
         owner_class = self.x11.get_clipboard_owner_class()
+        owner_title = self.x11.get_clipboard_owner_title()
         if not owner_class:
             active_win = self.x11.get_active_window()
             try:
@@ -427,14 +506,22 @@ class ClipFloatDaemon(QObject):
                 my_win = 0
             if active_win and active_win != my_win:
                 owner_class = self.x11.get_window_wm_class(active_win)
+                if not owner_title:
+                    owner_title = self.x11.get_window_title(active_win)
 
-        if self._is_sensitive_source(formats, owner_class):
+        raw_text = mime.text() if mime.hasText() else ""
+        if self._is_sensitive_source(
+            formats, owner_class, source_title=owner_title, raw_text=raw_text, mime=mime
+        ):
+            # Leave X11 clipboard untouched so immediate Ctrl+V works, never save to history!
+            self._skip_persist_owner = owner_win
+            self._last_owner_win = owner_win
             return
 
+        self._skip_persist_owner = 0
         saved: Optional[ClipboardItem] = None
 
         has_img = mime.hasImage()
-        raw_text = mime.text() if mime.hasText() else ""
         if has_img and not raw_text.strip():
             img = self.clipboard.image(QClipboard.Clipboard)
             if isinstance(img, QImage) and not img.isNull():

@@ -313,6 +313,11 @@ class _ModernGifTile(QWidget):
         if self._movie:
             self._movie.stop()
 
+    def set_favorite(self, is_fav: bool) -> None:
+        if self._is_fav != is_fav:
+            self._is_fav = is_fav
+            self.update()
+
     def enterEvent(self, event) -> None:
         self._hovered = True
         self.update()
@@ -419,12 +424,14 @@ class _ModernGifTile(QWidget):
 
 
 class GifTab(QWidget):
-    """Modern full-bleed GIF picker: curated starter pack + favorites + KLIPY/GIPHY live search."""
+    """Modern full-bleed GIF picker: keyless live search + 10-by-10 infinite scroll + History + Favorites."""
 
     paste_url_requested = pyqtSignal(str)
     paste_image_requested = pyqtSignal(str)
     open_settings_requested = pyqtSignal()
     toast_requested = pyqtSignal(str)
+
+    PAGE_SIZE = 10
 
     def __init__(
         self, config: ClipFloatConfig, media: MediaLoader, parent: QWidget | None = None
@@ -432,21 +439,33 @@ class GifTab(QWidget):
         super().__init__(parent)
         self.config = config
         self.media = media
-        self._mode = "browse"
+        self._mode = "browse"  # "browse" | "history" | "favorites"
         self._query = ""
         self._search_req_id = 0
-        self._remote_results: List[GifEntry] = []
+        self._pool: List[GifEntry] = []
+        self._seen_urls: set[str] = set()
+        self._rendered_count = 0
+        self._remote_page = 0
+        self._remote_cursor = ""
+        self._has_more_remote = True
+        self._fetching_remote = False
         self._remote_error = ""
         self._tiles_by_url: Dict[str, List[_ModernGifTile]] = {}
         self._all_tiles: List[_ModernGifTile] = []
         self._playing = False
 
+        self._grid_host: Optional[QWidget] = None
+        self._grid_wrap: Optional[QWidget] = None
+        self._grid: Optional[QGridLayout] = None
+        self._status_lbl: Optional[QLabel] = None
+        self._load_more_btn: Optional[QPushButton] = None
+
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
-        self._search_timer.timeout.connect(self._fire_remote_search)
+        self._search_timer.timeout.connect(self._start_fresh_search)
 
         self.media.gif_file_ready.connect(self._on_gif_file_ready)
-        self.media.gif_search_ready.connect(self._on_remote_search_ready)
+        self.media.gif_search_page_ready.connect(self._on_remote_page_ready)
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -465,6 +484,13 @@ class GifTab(QWidget):
         self._browse_btn.clicked.connect(lambda: self._set_mode("browse"))
         top.addWidget(self._browse_btn)
 
+        self._hist_btn = QPushButton("History")
+        self._hist_btn.setObjectName("FilterPill")
+        self._hist_btn.setCursor(Qt.PointingHandCursor)
+        self._hist_btn.setFocusPolicy(Qt.NoFocus)
+        self._hist_btn.clicked.connect(lambda: self._set_mode("history"))
+        top.addWidget(self._hist_btn)
+
         self._fav_btn = QPushButton("Favorites")
         self._fav_btn.setObjectName("FilterPill")
         self._fav_btn.setCursor(Qt.PointingHandCursor)
@@ -473,6 +499,15 @@ class GifTab(QWidget):
         top.addWidget(self._fav_btn)
 
         top.addStretch(1)
+
+        self._clear_hist_btn = QPushButton("Clear")
+        self._clear_hist_btn.setObjectName("ChipBtn")
+        self._clear_hist_btn.setCursor(Qt.PointingHandCursor)
+        self._clear_hist_btn.setFocusPolicy(Qt.NoFocus)
+        self._clear_hist_btn.setToolTip("Clear GIF history")
+        self._clear_hist_btn.clicked.connect(self._on_clear_history)
+        self._clear_hist_btn.setVisible(False)
+        top.addWidget(self._clear_hist_btn)
 
         self._paste_mode_btn = QPushButton("URL")
         self._paste_mode_btn.setObjectName("ChipBtn")
@@ -505,7 +540,7 @@ class GifTab(QWidget):
         ab.setSpacing(6)
         self._add_url = QLineEdit()
         self._add_url.setObjectName("DrawerInput")
-        self._add_url.setPlaceholderText("Paste direct .gif URL (Giphy / Tenor / CDN)…")
+        self._add_url.setPlaceholderText("Paste direct .gif URL (Giphy / Klipy / CDN)…")
         ab.addWidget(self._add_url)
         row2 = QHBoxLayout()
         row2.setSpacing(6)
@@ -525,14 +560,15 @@ class GifTab(QWidget):
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFocusPolicy(Qt.NoFocus)
+        self._scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
         lay.addWidget(self._scroll, 1)
 
-        # Whisper-thin subtle link for optional live search API (no bulky rectangle!)
-        self._api_link = QPushButton("Unlock unlimited GIF search with a free KLIPY / GIPHY key →")
+        # Subtle optional API key link (live search already works keyless!)
+        self._api_link = QPushButton("Live search active · Optional: add KLIPY / GIPHY API key →")
         self._api_link.setCursor(Qt.PointingHandCursor)
         self._api_link.setFocusPolicy(Qt.NoFocus)
         self._api_link.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #858892; "
+            "QPushButton { background: transparent; border: none; color: #7C808C; "
             "font-size: 11px; text-align: left; padding: 2px 2px 0px 2px; }"
             "QPushButton:hover { color: #60CDFF; }"
         )
@@ -550,14 +586,18 @@ class GifTab(QWidget):
 
     def _sync_controls(self) -> None:
         self._browse_btn.setProperty("active", "true" if self._mode == "browse" else "false")
+        self._hist_btn.setProperty("active", "true" if self._mode == "history" else "false")
         self._fav_btn.setProperty("active", "true" if self._mode == "favorites" else "false")
+        hist_cnt = len(self.config.recent_gifs)
         fav_cnt = len(self.config.favorite_gifs)
-        self._fav_btn.setText(f"Favorites ({fav_cnt})" if fav_cnt else "Favorites")
-        for b in (self._browse_btn, self._fav_btn):
+        self._hist_btn.setText(f"History ({hist_cnt})" if hist_cnt else "History")
+        self._fav_btn.setText(f"Favs ({fav_cnt})" if fav_cnt else "Favorites")
+        for b in (self._browse_btn, self._hist_btn, self._fav_btn):
             b.style().unpolish(b)
             b.style().polish(b)
+        self._clear_hist_btn.setVisible(self._mode == "history" and hist_cnt > 0)
         self._paste_mode_btn.setText(
-            "Paste: URL" if self.config.gif_paste_mode == "url" else "Paste: IMG"
+            "URL" if self.config.gif_paste_mode == "url" else "IMG"
         )
         self._api_link.setVisible(
             self._mode == "browse" and not self.config.gif_api_key.strip()
@@ -567,6 +607,12 @@ class GifTab(QWidget):
         self._mode = mode
         self._sync_controls()
         self.refresh(self._query)
+
+    def _on_clear_history(self) -> None:
+        self.config.clear_recent_gifs()
+        self._sync_controls()
+        self._reset_view()
+        self.toast_requested.emit("Cleared GIF history")
 
     def _toggle_paste_mode(self) -> None:
         self.config.gif_paste_mode = "image" if self.config.gif_paste_mode == "url" else "url"
@@ -609,88 +655,138 @@ class GifTab(QWidget):
 
     def set_query(self, query: str) -> None:
         self._query = query
-        if self._mode == "browse" and self.config.gif_api_key.strip():
-            self._search_timer.start(350)
-        self.refresh(query)
-
-    def _fire_remote_search(self) -> None:
-        if not self.config.gif_api_key.strip():
-            return
-        self._search_req_id += 1
-        self.media.request_gif_search(
-            self._search_req_id,
-            self.config.gif_provider,
-            self.config.gif_api_key,
-            self._query,
-        )
-
-    def _on_remote_search_ready(self, req_id: int, results: list, err: str) -> None:
-        if req_id != self._search_req_id:
-            return
-        self._remote_results = results
-        self._remote_error = err
         if self._mode == "browse":
-            self._render_entries()
+            self._search_timer.start(320)
+        else:
+            self._reset_view()
 
     def refresh(self, query: Optional[str] = None) -> None:
         if query is not None:
             self._query = query
         self._sync_controls()
-        if self._mode == "browse" and self.config.gif_api_key.strip() and not self._remote_results:
-            self._fire_remote_search()
-        self._render_entries()
+        self._reset_view()
+
+    def _start_fresh_search(self) -> None:
+        if self._mode == "browse":
+            self._reset_view()
 
     def _favorite_urls(self) -> set[str]:
         return {str(g.get("full_url", "")) for g in self.config.favorite_gifs}
 
-    def _render_entries(self) -> None:
+    def _reset_view(self) -> None:
         for old_tile in self._all_tiles:
             if _is_alive(old_tile):
                 old_tile.stop_movie()
         self._all_tiles.clear()
         self._tiles_by_url.clear()
+        self._pool.clear()
+        self._seen_urls.clear()
+        self._rendered_count = 0
+        self._remote_page = 0
+        self._remote_cursor = ""
+        self._has_more_remote = self._mode == "browse"
+        self._fetching_remote = False
+        self._remote_error = ""
+        self._search_req_id += 1
+
+        host = QWidget()
+        host.setMinimumWidth(0)
+        vlay = QVBoxLayout(host)
+        vlay.setContentsMargins(0, 2, 6, 8)
+        vlay.setSpacing(8)
+
+        grid_wrap = QWidget()
+        grid = QGridLayout(grid_wrap)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        grid.setAlignment(Qt.AlignTop)
+        vlay.addWidget(grid_wrap)
+
+        status_lbl = QLabel("")
+        status_lbl.setWordWrap(True)
+        status_lbl.setAlignment(Qt.AlignCenter)
+        status_lbl.setStyleSheet("color: #858892; font-size: 11px; padding: 10px 8px;")
+        status_lbl.setVisible(False)
+        vlay.addWidget(status_lbl)
+
+        load_more_btn = QPushButton("Load 10 more GIFs")
+        load_more_btn.setObjectName("SecondaryBtn")
+        load_more_btn.setCursor(Qt.PointingHandCursor)
+        load_more_btn.setFocusPolicy(Qt.NoFocus)
+        load_more_btn.setVisible(False)
+        load_more_btn.clicked.connect(self.load_more_batch)
+        vlay.addWidget(load_more_btn)
+
+        vlay.addStretch(1)
+
+        self._grid_host = host
+        self._grid_wrap = grid_wrap
+        self._grid = grid
+        self._status_lbl = status_lbl
+        self._load_more_btn = load_more_btn
+        self._scroll.setWidget(host)
+        self._scroll.verticalScrollBar().setValue(0)
 
         q = self._query.strip().lower()
-        fav_urls = self._favorite_urls()
 
         if self._mode == "favorites":
             entries = [GifEntry.from_dict(g) for g in self.config.favorite_gifs]
             if q:
                 entries = [e for e in entries if q in e.title.lower() or q in e.tags.lower()]
-        elif self.config.gif_api_key.strip() and self._remote_results:
-            entries = self._remote_results
-        else:
-            entries = list(STARTER_GIFS)
-            if q:
-                entries = [e for e in entries if q in e.title.lower() or q in e.tags.lower()]
-
-        host = QWidget()
-        grid = QGridLayout(host)
-        grid.setContentsMargins(0, 2, 6, 8)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(8)
-        grid.setAlignment(Qt.AlignTop)
-
-        if not entries:
-            msg = (
-                self._remote_error
-                if self._remote_error and self.config.gif_api_key.strip()
-                else (
+            self._enqueue_entries(entries)
+            if not self._pool:
+                self._show_status(
                     "No favorite GIFs yet — hover any GIF and click ★ or press + to add a URL"
-                    if self._mode == "favorites"
-                    else "No matching GIFs — add a free KLIPY / GIPHY key in Settings for live search"
                 )
-            )
-            lbl = QLabel(msg)
-            lbl.setWordWrap(True)
-            lbl.setAlignment(Qt.AlignCenter)
-            lbl.setStyleSheet("color: #858892; padding: 36px 14px;")
-            grid.addWidget(lbl, 0, 0, 1, 2)
-            self._scroll.setWidget(host)
+            else:
+                self._append_batch(self.PAGE_SIZE)
             return
 
-        shown = entries[:24]
-        for idx, entry in enumerate(shown):
+        if self._mode == "history":
+            entries = [GifEntry.from_dict(g) for g in self.config.recent_gifs]
+            if q:
+                entries = [e for e in entries if q in e.title.lower() or q in e.tags.lower()]
+            self._enqueue_entries(entries)
+            if not self._pool:
+                self._show_status(
+                    "No GIF history yet — GIFs you insert from Discover or Search show up here"
+                )
+            else:
+                self._append_batch(self.PAGE_SIZE)
+            return
+
+        # Browse / Discover mode:
+        if not q and not self.config.gif_api_key.strip():
+            # Instant first 10 from local cached starter pack; scrolling fetches live trending!
+            self._enqueue_entries(list(STARTER_GIFS))
+            self._append_batch(self.PAGE_SIZE)
+            self._update_footer_controls()
+        else:
+            # Live search (works keyless OR with configured KLIPY/GIPHY key)
+            self._show_status(f"Searching GIFs for “{self._query.strip()}”…" if q else "Loading GIFs…")
+            self._fetch_next_remote_page()
+
+    def _enqueue_entries(self, entries: List[GifEntry]) -> int:
+        added = 0
+        for e in entries:
+            key = e.full_url or e.preview_url
+            if not key or key in self._seen_urls:
+                continue
+            self._seen_urls.add(key)
+            self._pool.append(e)
+            added += 1
+        return added
+
+    def _append_batch(self, count: int) -> int:
+        if self._grid is None or not _is_alive(self._grid_host):
+            return 0
+        fav_urls = self._favorite_urls()
+        start = self._rendered_count
+        end = min(len(self._pool), start + count)
+        added = 0
+        for idx in range(start, end):
+            entry = self._pool[idx]
             local = self.media.request_gif_file(entry.preview_url)
             tile = _ModernGifTile(entry, entry.full_url in fav_urls, local)
             tile.set_playing(self._playing)
@@ -698,11 +794,120 @@ class GifTab(QWidget):
             tile.favorite_toggled.connect(self._on_toggle_fav)
             self._tiles_by_url.setdefault(entry.preview_url, []).append(tile)
             self._all_tiles.append(tile)
-            grid.addWidget(tile, idx // 2, idx % 2)
+            self._grid.addWidget(tile, idx // 2, idx % 2)
+            added += 1
+        self._rendered_count = end
+        if self._grid_wrap and _is_alive(self._grid_wrap):
+            rows = (self._rendered_count + 1) // 2
+            self._grid_wrap.setMinimumHeight(rows * (106 + 8) if rows else 0)
+        self._update_footer_controls()
+        return added
 
-        rows = (len(shown) + 1) // 2
-        host.setMinimumHeight(rows * (106 + 8) + 12)
-        self._scroll.setWidget(host)
+    def _show_status(self, msg: str) -> None:
+        if self._status_lbl and _is_alive(self._status_lbl):
+            self._status_lbl.setText(msg)
+            self._status_lbl.setVisible(bool(msg))
+
+    def _update_footer_controls(self) -> None:
+        if not self._status_lbl or not _is_alive(self._status_lbl):
+            return
+        has_buffered = self._rendered_count < len(self._pool)
+        can_load_more = has_buffered or (self._mode == "browse" and self._has_more_remote)
+
+        if self._fetching_remote:
+            self._show_status("Loading 10 more GIFs…" if self._rendered_count > 0 else "Searching GIFs…")
+            if self._load_more_btn and _is_alive(self._load_more_btn):
+                self._load_more_btn.setVisible(False)
+        elif self._rendered_count == 0 and self._remote_error:
+            self._show_status(self._remote_error)
+            if self._load_more_btn and _is_alive(self._load_more_btn):
+                self._load_more_btn.setVisible(False)
+        elif can_load_more and self._rendered_count > 0:
+            self._show_status("")
+            if self._load_more_btn and _is_alive(self._load_more_btn):
+                self._load_more_btn.setVisible(True)
+        else:
+            if self._rendered_count > 0:
+                self._show_status("")
+            if self._load_more_btn and _is_alive(self._load_more_btn):
+                self._load_more_btn.setVisible(False)
+
+    def _fetch_next_remote_page(self) -> None:
+        if self._fetching_remote or not self._has_more_remote or self._mode != "browse":
+            return
+        self._fetching_remote = True
+        self._update_footer_controls()
+        req_id = self._search_req_id
+        page = self._remote_page
+        self.media.request_gif_search(
+            req_id,
+            self.config.gif_provider,
+            self.config.gif_api_key,
+            self._query,
+            page=page,
+            cursor=self._remote_cursor,
+            limit=self.PAGE_SIZE,
+        )
+
+    def _on_remote_page_ready(
+        self,
+        req_id: int,
+        page: int,
+        results: list,
+        next_cursor: str,
+        has_more: bool,
+        err: str,
+    ) -> None:
+        if req_id != self._search_req_id or self._mode != "browse":
+            return
+        self._fetching_remote = False
+        self._remote_page = page + 1
+        self._remote_cursor = next_cursor
+        self._has_more_remote = has_more
+        self._remote_error = err
+
+        added = self._enqueue_entries(results)
+        # If this page returned results, reveal up to 10 more right away
+        if added > 0:
+            need = self.PAGE_SIZE
+            self._append_batch(need)
+        elif self._rendered_count == 0:
+            # Offline / empty fallback: filter starter GIFs locally if any match
+            q = self._query.strip().lower()
+            local_matches = [
+                e for e in STARTER_GIFS if (not q or q in e.title.lower() or q in e.tags.lower())
+            ]
+            if local_matches:
+                self._enqueue_entries(local_matches)
+                self._append_batch(self.PAGE_SIZE)
+            else:
+                self._show_status(err or f"No GIFs found for “{self._query.strip()}”")
+        elif has_more and not err:
+            # Page returned duplicates only — advance to next page once automatically
+            self._fetch_next_remote_page()
+            return
+
+        self._update_footer_controls()
+
+    def _on_scroll_changed(self, value: int) -> None:
+        sb = self._scroll.verticalScrollBar()
+        if sb.maximum() > 0 and value >= sb.maximum() - 120:
+            self.load_more_batch()
+
+    def load_more_batch(self) -> None:
+        """Append 10 more GIFs from buffer, or fetch the next remote page on scroll."""
+        if self._rendered_count < len(self._pool):
+            self._append_batch(self.PAGE_SIZE)
+            # Pre-fetch next remote page if buffer is running low in Discover/Search
+            if (
+                self._mode == "browse"
+                and (len(self._pool) - self._rendered_count) < self.PAGE_SIZE
+                and self._has_more_remote
+                and not self._fetching_remote
+            ):
+                self._fetch_next_remote_page()
+        elif self._mode == "browse" and self._has_more_remote and not self._fetching_remote:
+            self._fetch_next_remote_page()
 
     def _on_gif_file_ready(self, url: str, path: str) -> None:
         for tile in self._tiles_by_url.get(url, []):
@@ -715,15 +920,26 @@ class GifTab(QWidget):
             self.config.favorite_gifs = [
                 g for g in self.config.favorite_gifs if g.get("full_url") != entry.full_url
             ]
+            is_fav = False
             self.toast_requested.emit("Removed from Favorites")
         else:
             self.config.favorite_gifs.insert(0, entry.to_dict())
+            is_fav = True
             self.toast_requested.emit("Added to Favorites")
         self.config.save()
         self._sync_controls()
-        self._render_entries()
+
+        if self._mode == "favorites":
+            self._reset_view()
+        else:
+            for tile in self._all_tiles:
+                if _is_alive(tile) and tile.entry.full_url == entry.full_url:
+                    tile.set_favorite(is_fav)
 
     def _on_tile_clicked(self, entry: GifEntry) -> None:
+        # Record in GIF History (deduplicated, newest first)
+        self.config.record_recent_gif(entry.to_dict())
+        self._sync_controls()
         if self.config.gif_paste_mode == "image":
             cached = self.media.get_cached_gif_path(entry.preview_url)
             if cached:

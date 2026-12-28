@@ -21,7 +21,14 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from clipfloat.classifier import classify_text, format_dump_text, parse_color_hex
+from clipfloat.classifier import (
+    classify_text,
+    format_dump_text,
+    is_browser_app,
+    is_sensitive_window_title,
+    looks_like_password_or_secret,
+    parse_color_hex,
+)
 from clipfloat.config import (
     ClipFloatConfig,
     decode_escape_separator,
@@ -33,6 +40,7 @@ from clipfloat.expressions_data import (
     KAOMOJI_CATEGORIES,
     STARTER_GIFS,
     SYMBOL_CATEGORIES,
+    GifEntry,
     emoji_to_twemoji_codepoint,
 )
 from clipfloat.hotkey_manager import (
@@ -41,8 +49,9 @@ from clipfloat.hotkey_manager import (
     _to_xfce_binding,
     detect_desktop,
 )
+from clipfloat.media_loader import parse_giphy_public_html, parse_klipy_public_html
 from clipfloat.storage import ClipboardStore
-from clipfloat.updater import apply_https_update, safe_extract_tarball
+from clipfloat.updater import UpdateCheckResult, apply_https_update, safe_extract_tarball
 from clipfloat.x11_bridge import (
     X11Bridge,
     compute_popup_position,
@@ -95,19 +104,96 @@ class TestClassifierAndConfig(unittest.TestCase):
     def test_config_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
+            defaults = ClipFloatConfig(_path=cfg_path)
+            self.assertEqual(defaults.max_pinned, 15)
+            self.assertEqual(defaults.max_gif_cache_mb, 50.0)
+            self.assertFalse(defaults.auto_update)
+            self.assertTrue(defaults.auto_check_updates_on_boot)
+            self.assertFalse(defaults.anti_screenshot)
+            self.assertTrue(defaults.block_browser_passwords)
+
             cfg = ClipFloatConfig(
                 max_history=123,
+                max_pinned=20,
+                max_gif_cache_mb=60.0,
+                auto_update=True,
+                anti_screenshot=True,
                 window_opacity=0.92,
                 dump_separator=" | ",
                 dump_hotkey="<Super><Alt>v",
                 _path=cfg_path,
             )
+            cfg.record_recent_gif(STARTER_GIFS[0].to_dict())
             cfg.save()
             loaded = ClipFloatConfig.load(cfg_path)
             self.assertEqual(loaded.max_history, 123)
+            self.assertEqual(loaded.max_pinned, 20)
+            self.assertAlmostEqual(loaded.max_gif_cache_mb, 60.0)
+            self.assertTrue(loaded.auto_update)
+            self.assertTrue(loaded.anti_screenshot)
+            self.assertEqual(len(loaded.recent_gifs), 1)
             self.assertAlmostEqual(loaded.window_opacity, 0.92)
             self.assertEqual(loaded.dump_separator, " | ")
             self.assertEqual(loaded.dump_hotkey, "<Super><Alt>v")
+
+    def test_browser_password_and_secret_detection(self) -> None:
+        # Sensitive browser vault window titles
+        self.assertTrue(is_sensitive_window_title("Passwords — Zen Browser"))
+        self.assertTrue(is_sensitive_window_title("Logins and Passwords — Mozilla Firefox"))
+        self.assertTrue(is_sensitive_window_title("Google Password Manager - Google Chrome"))
+        self.assertTrue(is_sensitive_window_title("Bitwarden Web Vault — Brave"))
+        self.assertTrue(is_sensitive_window_title("about:logins"))
+        self.assertFalse(is_sensitive_window_title("ClipFloat - GitHub — Zen Browser"))
+        self.assertFalse(is_sensitive_window_title("Discord | #general"))
+
+        self.assertTrue(is_browser_app("Navigator zen"))
+        self.assertTrue(is_browser_app("google-chrome Google-chrome"))
+        self.assertFalse(is_browser_app("terminator Terminator"))
+
+        # True positive secrets & generated passwords
+        self.assertTrue(looks_like_password_or_secret("k9#Tm2!vQ8xP4$nR", from_browser=False))
+        self.assertTrue(looks_like_password_or_secret("Xy7mP9qR2vK8wL4z", from_browser=True))
+        self.assertTrue(looks_like_password_or_secret("ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234", from_browser=False))
+        self.assertTrue(looks_like_password_or_secret("-----BEGIN OPENSSH PRIVATE KEY-----\nabc", from_browser=False))
+        self.assertTrue(looks_like_password_or_secret("AKIAIOSFODNN7EXAMPLE", from_browser=False))
+
+        # Must NOT false-positive on normal code, URLs, colors, SHAs, identifiers, prose
+        for safe in (
+            "https://github.com/ysorazx/ClipFloat",
+            "getUserById2",
+            "MyComponent2026",
+            "snake_case_identifier_1",
+            "v2.2.0",
+            "#60CDFF",
+            "33e497c5ce65e94928",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "/home/user/projects/app.py",
+            "Hello world, this is normal text!",
+            "user@example.com",
+            "def foo(x): return x + 1",
+        ):
+            self.assertFalse(
+                looks_like_password_or_secret(safe, from_browser=True),
+                f"False positive password detection on: {safe!r}",
+            )
+
+    def test_public_gif_html_parsers(self) -> None:
+        fake_giphy = (
+            r'{"id":"GeimqsH0TLDt4tScGw","slug":"cat-vibing","title":"Cat Vibing GIF"},'
+            r'{"id":"JIX9t2j0ZTN9S","slug":"hacker-cat","title":"Hacker Cat &amp; Laptop"}'
+        )
+        g_entries = parse_giphy_public_html(fake_giphy, "cat")
+        self.assertEqual(len(g_entries), 2)
+        self.assertEqual(g_entries[0].preview_url, "https://media.giphy.com/media/GeimqsH0TLDt4tScGw/200w.gif")
+        self.assertEqual(g_entries[0].full_url, "https://media.giphy.com/media/GeimqsH0TLDt4tScGw/giphy.gif")
+        self.assertEqual(g_entries[1].title, "Hacker Cat & Laptop")
+
+        fake_klipy = (
+            r'{"title":"Shocked Cat","url":"https://static.klipy.com/ii/abc/12/34/xyz.gif"}'
+        )
+        k_entries = parse_klipy_public_html(fake_klipy, "cat")
+        self.assertEqual(len(k_entries), 1)
+        self.assertEqual(k_entries[0].full_url, "https://static.klipy.com/ii/abc/12/34/xyz.gif")
 
 
 class TestStorageAndLimits(unittest.TestCase):
@@ -146,6 +232,59 @@ class TestStorageAndLimits(unittest.TestCase):
             self.store.add_text(f"unlimited-{i}", self.cfg)
         _, unpinned, _ = self.store.counts()
         self.assertEqual(unpinned, 12)
+
+    def test_pin_limit_and_windows_chronological_order(self) -> None:
+        """Pinned items stay in strict chronological copy order; new copies always go on TOP."""
+        self.cfg.max_history = 3
+        self.cfg.max_pinned = 2
+
+        it1 = self.store.add_text("old-pin-1", self.cfg)
+        time.sleep(0.004)
+        it2 = self.store.add_text("old-pin-2", self.cfg)
+        time.sleep(0.004)
+        it3 = self.store.add_text("third-try-pin", self.cfg)
+        assert it1 and it2 and it3
+
+        res1, hit1 = self.store.try_toggle_pin(it1.id, max_pinned=2)
+        res2, hit2 = self.store.try_toggle_pin(it2.id, max_pinned=2)
+        res3, hit3 = self.store.try_toggle_pin(it3.id, max_pinned=2)
+        self.assertTrue(res1 and res1.pinned and not hit1)
+        self.assertTrue(res2 and res2.pinned and not hit2)
+        self.assertTrue(hit3 and res3 and not res3.pinned, "Pin limit (2) was not enforced!")
+
+        # Copy newer items — they MUST appear at the very TOP, above older pinned items!
+        for i in range(4):
+            time.sleep(0.004)
+            self.store.add_text(f"recent-{i}", self.cfg)
+
+        ordered_texts = [it.text_content for it in self.store.list_items()]
+        self.assertEqual(
+            ordered_texts,
+            ["recent-3", "recent-2", "recent-1", "old-pin-2", "old-pin-1"],
+            "Windows chronological order broken: recent copies must stay on top of older pinned items!",
+        )
+
+        # Pasting a bottom pinned item must NOT reorder it out of chronological position
+        self.store.mark_used(it1.id)
+        self.assertEqual(
+            [it.text_content for it in self.store.list_items()],
+            ["recent-3", "recent-2", "recent-1", "old-pin-2", "old-pin-1"],
+        )
+
+        # Clear unpinned (like after reboot) leaves pinned safe; next copy lands strictly on top
+        self.store.clear_unpinned()
+        time.sleep(0.004)
+        self.store.add_text("after-reboot-copy", self.cfg)
+        self.assertEqual(
+            [it.text_content for it in self.store.list_items()],
+            ["after-reboot-copy", "old-pin-2", "old-pin-1"],
+        )
+
+        # Lowering max_pinned to 1 unpins oldest excess pinned item
+        self.cfg.max_pinned = 1
+        self.store.enforce_limits(self.cfg)
+        _, _, pinned_after = self.store.counts()
+        self.assertEqual(pinned_after, 1)
 
     def test_deduplication_bumps_to_top(self) -> None:
         self.store.add_text("alpha", self.cfg)
@@ -361,6 +500,57 @@ class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
             popup.switch_master_tab(popup.TAB_CLIPBOARD)
             app.processEvents()
             self.assertFalse(popup._gif_tab._playing)
+
+            # Verify GIF pagination (10 at a time + load_more_batch + GIF history)
+            popup.switch_master_tab(popup.TAB_GIF)
+            app.processEvents()
+            self.assertEqual(popup._gif_tab._rendered_count, 10)
+            popup._gif_tab.load_more_batch()
+            app.processEvents()
+            self.assertGreaterEqual(popup._gif_tab._rendered_count, 12)
+            # Clicking a GIF records it in GIF History
+            popup._gif_tab._on_tile_clicked(STARTER_GIFS[0])
+            self.assertEqual(len(cfg.recent_gifs), 1)
+            popup._gif_tab._set_mode("history")
+            app.processEvents()
+            self.assertEqual(popup._gif_tab._rendered_count, 1)
+
+            # Verify Settings update notification dot toggles cleanly
+            self.assertFalse(popup._settings_btn.has_badge)
+            popup.set_update_available(
+                UpdateCheckResult(
+                    ok=True,
+                    update_available=True,
+                    local_version="2.2.0",
+                    local_commit="1111111",
+                    remote_commit="2222222abcdef",
+                    remote_message="Test release",
+                    remote_date="2026-12-28",
+                )
+            )
+            self.assertTrue(popup._settings_btn.has_badge)
+            popup.set_update_available(
+                UpdateCheckResult(
+                    ok=True,
+                    update_available=False,
+                    local_version="2.2.0",
+                    local_commit="2222222abcdef",
+                    remote_commit="2222222abcdef",
+                    remote_message="Test release",
+                    remote_date="2026-12-28",
+                )
+            )
+            self.assertFalse(popup._settings_btn.has_badge)
+
+            # Verify Anti-Screenshot privacy curtain & screenshot process scan
+            popup.show()
+            app.processEvents()
+            cfg.anti_screenshot = True
+            popup._show_privacy_curtain("Hover to reveal")
+            self.assertTrue(popup._privacy_curtain.isVisible())
+            popup._reveal_privacy_curtain()
+            self.assertFalse(popup._privacy_curtain.isVisible())
+            _ = x11.detect_active_screenshot_tool()
 
             # Verify rapid refresh doesn't crash on stale async callbacks
             popup.switch_master_tab(popup.TAB_EMOJI)

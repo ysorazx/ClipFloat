@@ -52,7 +52,32 @@ XK_Alt_L = 0xFFE9
 XK_Alt_R = 0xFFEA
 XK_Super_L = 0xFFEB
 XK_Super_R = 0xFFEC
+XK_Print = 0xFF61
 XK_v = 0x0076
+
+SCREENSHOT_PROCESS_NAMES = frozenset(
+    {
+        "gnome-screenshot",
+        "flameshot",
+        "spectacle",
+        "scrot",
+        "maim",
+        "import",
+        "xfce4-screenshooter",
+        "xfce4-screensho",
+        "grim",
+        "slurp",
+        "ksnip",
+        "shutter",
+        "obs",
+        "simplescreenrecorder",
+        "simplescreenrec",
+        "kazam",
+        "kooha",
+        "peek",
+        "xwd",
+    }
+)
 
 _MODIFIER_KEYSYMS = (
     XK_Super_L,
@@ -271,6 +296,9 @@ class X11Bridge:
         for name in (
             "_NET_ACTIVE_WINDOW",
             "WM_CLASS",
+            "WM_NAME",
+            "_NET_WM_NAME",
+            "UTF8_STRING",
             "_NET_WM_PID",
             "CLIPBOARD",
             "_NET_WM_STATE",
@@ -409,6 +437,44 @@ class X11Bridge:
             cur = parent
         return ""
 
+    def get_window_title(self, win: int) -> str:
+        """Return _NET_WM_NAME (UTF-8) or WM_NAME for a window, walking up parent chain."""
+        if not self.available or not win or self.is_wayland:
+            return ""
+        cur = win
+        utf8_atom = self._atoms.get("UTF8_STRING", 0)
+        for _ in range(8):
+            _, fmt, data = self._get_property(cur, "_NET_WM_NAME", utf8_atom)
+            if fmt == 8 and data:
+                title = data.split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+                if title:
+                    return title
+            _, fmt2, data2 = self._get_property(cur, "WM_NAME", 0)
+            if fmt2 == 8 and data2:
+                title = data2.split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+                if title:
+                    return title
+
+            root_ret = c_ulong(0)
+            parent_ret = c_ulong(0)
+            children_ptr = POINTER(c_ulong)()
+            nchildren = c_uint(0)
+            ok = self._x11.XQueryTree(
+                self._dpy,
+                cur,
+                byref(root_ret),
+                byref(parent_ret),
+                byref(children_ptr),
+                byref(nchildren),
+            )
+            if children_ptr:
+                self._x11.XFree(children_ptr)
+            parent = int(parent_ret.value)
+            if not ok or parent == 0 or parent == self._root or parent == cur:
+                break
+            cur = parent
+        return ""
+
     def get_clipboard_owner_class(self) -> str:
         if not self.available or self.is_wayland:
             return ""
@@ -416,6 +482,50 @@ class X11Bridge:
         if not owner:
             return ""
         return self.get_window_wm_class(owner)
+
+    def get_clipboard_owner_title(self) -> str:
+        if not self.available or self.is_wayland:
+            return ""
+        owner = int(self._x11.XGetSelectionOwner(self._dpy, self._atoms["CLIPBOARD"]))
+        if owner:
+            title = self.get_window_title(owner)
+            if title:
+                return title
+        active = self.get_active_window()
+        return self.get_window_title(active) if active else ""
+
+    def is_printscreen_pressed(self) -> bool:
+        """Check live X11 keymap to see if the PrintScreen key is currently pressed."""
+        if not self.available or self.is_wayland:
+            return False
+        kc = int(self._x11.XKeysymToKeycode(self._dpy, XK_Print))
+        if kc <= 0:
+            return False
+        keymap = (c_char * 32)()
+        self._x11.XQueryKeymap(self._dpy, keymap)
+        raw = bytes(keymap)
+        byte_idx = kc // 8
+        return byte_idx < 32 and bool(raw[byte_idx] & (1 << (kc % 8)))
+
+    @staticmethod
+    def detect_active_screenshot_tool() -> Optional[str]:
+        """Fast /proc comm scan for active screenshot or screen-recording tools."""
+        my_pid = str(os.getpid())
+        try:
+            with os.scandir("/proc") as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not name.isdigit() or name == my_pid:
+                        continue
+                    try:
+                        comm = Path(entry.path, "comm").read_text(encoding="utf-8", errors="ignore").strip().lower()
+                        if comm in SCREENSHOT_PROCESS_NAMES:
+                            return comm
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return None
 
     def get_clipboard_owner_window(self) -> int:
         if not self.available or self.is_wayland:

@@ -99,9 +99,11 @@ def get_boot_id() -> str:
 @dataclass
 class ClipFloatConfig:
     max_history: int = 50  # 0 means unlimited
+    max_pinned: int = 15  # 0 means unlimited
     protect_pinned: bool = True
     max_item_size_mb: float = 5.0
     max_image_cache_mb: float = 50.0
+    max_gif_cache_mb: float = 50.0
     clear_unpinned_on_boot: bool = False
     deduplicate: bool = True
     auto_paste: bool = True
@@ -115,12 +117,17 @@ class ClipFloatConfig:
     dump_order: str = "oldest_first"  # "oldest_first" | "newest_first"
     dump_scope: str = "all"  # "all" | "filtered" | "pinned" | "selected"
     enable_x11_persistence: bool = True
+    auto_check_updates_on_boot: bool = True
+    auto_update: bool = False
+    anti_screenshot: bool = False
+    block_browser_passwords: bool = True
     gif_provider: str = "klipy"  # "klipy" | "giphy"
     gif_api_key: str = ""
     gif_paste_mode: str = "url"  # "url" | "image"
     recent_emojis: List[str] = field(default_factory=list)
     recent_kaomojis: List[str] = field(default_factory=list)
     recent_symbols: List[str] = field(default_factory=list)
+    recent_gifs: List[Dict[str, Any]] = field(default_factory=list)
     favorite_gifs: List[Dict[str, Any]] = field(default_factory=list)
     ignored_apps: List[str] = field(default_factory=lambda: list(DEFAULT_IGNORED_APPS))
     terminal_apps: List[str] = field(default_factory=lambda: list(DEFAULT_TERMINAL_APPS))
@@ -147,8 +154,10 @@ class ClipFloatConfig:
 
     def sanitize(self) -> None:
         self.max_history = max(0, min(int(self.max_history), 10000))
+        self.max_pinned = max(0, min(int(self.max_pinned), 500))
         self.max_item_size_mb = max(0.5, min(float(self.max_item_size_mb), 100.0))
         self.max_image_cache_mb = max(5.0, min(float(self.max_image_cache_mb), 1000.0))
+        self.max_gif_cache_mb = max(10.0, min(float(self.max_gif_cache_mb), 500.0))
         self.paste_delay_ms = max(20, min(int(self.paste_delay_ms), 500))
         self.window_opacity = max(0.60, min(float(self.window_opacity), 1.0))
         self.window_width = max(320, min(int(self.window_width), 680))
@@ -164,6 +173,17 @@ class ClipFloatConfig:
         self.recent_emojis = list(dict.fromkeys(self.recent_emojis))[:24]
         self.recent_kaomojis = list(dict.fromkeys(self.recent_kaomojis))[:16]
         self.recent_symbols = list(dict.fromkeys(self.recent_symbols))[:24]
+        # Deduplicate recent GIFs by full_url (keep newest first, cap at 60)
+        seen_gif_urls = set()
+        dedup_gifs = []
+        for g in self.recent_gifs:
+            if not isinstance(g, dict):
+                continue
+            url = str(g.get("full_url") or "")
+            if url and url not in seen_gif_urls:
+                seen_gif_urls.add(url)
+                dedup_gifs.append(g)
+        self.recent_gifs = dedup_gifs[:60]
 
     def record_recent(self, kind: str, value: str) -> None:
         attr = f"recent_{kind}"
@@ -171,6 +191,19 @@ class ClipFloatConfig:
         cur = [x for x in cur if x != value]
         cur.insert(0, value)
         setattr(self, attr, cur[:24])
+        self.save()
+
+    def record_recent_gif(self, gif_dict: Dict[str, Any]) -> None:
+        url = str(gif_dict.get("full_url") or "")
+        if not url:
+            return
+        self.recent_gifs = [g for g in self.recent_gifs if g.get("full_url") != url]
+        self.recent_gifs.insert(0, dict(gif_dict))
+        self.recent_gifs = self.recent_gifs[:60]
+        self.save()
+
+    def clear_recent_gifs(self) -> None:
+        self.recent_gifs = []
         self.save()
 
     def save(self, path: Path | None = None) -> None:

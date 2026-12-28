@@ -145,7 +145,7 @@ clipfloat --update        # Self-update over HTTPS & restart (no SSH or git need
 
 Anyone can update ClipFloat in one click — **no SSH keys, no `git`, and no `sudo` required**:
 
-- **Inside the app:** Open **Settings (`⚙`) → App Updates (GitHub HTTPS)** → click **Check for Updates** → **Update Now**.
+- **Inside the app:** ClipFloat **automatically checks for updates after every reboot** and shows a **glowing cyan notification dot on the top-right of the Settings (`⚙`) icon** when a new build is ready. Open **Settings (`⚙`) → App Updates (GitHub HTTPS)** to click **Install Update**, or enable **Auto-install updates automatically** (OFF by default).
 - **From any terminal:** Run `clipfloat --update`.
 
 How the self-updater stays safe:
@@ -194,10 +194,10 @@ How the self-updater stays safe:
   - **X11 vs Wayland:** Full native feature set on **X11** (`libX11` + `libXtst`). On **Wayland**, ClipFloat runs cleanly and auto-pastes via `wtype` or `ydotool` when installed — and if neither is installed, it gracefully copies to the clipboard and shows a cursor toast (`"Copied — press Ctrl+V"`) instead of failing silently.
 - **Your GNOME Notification Tray Still Works:** Binding `Super + V` to ClipFloat removes the duplicate `<Super>v` binding from GNOME's message tray while leaving **`Super + M`** intact for notifications.
 - **Smart Terminal Pasting (`Ctrl+Shift+V` vs `Ctrl+V`):** ClipFloat checks the active window's `WM_CLASS` before pasting — terminals (`terminator`, `gnome-terminal`, `kitty`, `alacritty`, `wezterm`, `konsole`, `tilix`, `xterm`, etc.) automatically receive **`Ctrl+Shift+V`**, while browsers, Discord, VS Code, and JetBrains receive **`Ctrl+V`**. Using another terminal? Add its class name to `terminal_apps` in `~/.local/share/clipfloat/config.json`.
-- **Passwords & Privacy:** KeePassXC, 1Password, Bitwarden, Enpass, `gnome-keyring`, and password-manager MIME hints are ignored automatically. For extra safety before copying API keys or secrets from a browser/terminal, hit the **Pause (`⏸`)** button in the top bar (or add apps in **Settings → Privacy Shield**).
+- **Passwords & Privacy (Native + Browser Protection):** KeePassXC, 1Password, Bitwarden, Enpass, `gnome-keyring`, password-manager MIME hints (`x-kde-passwordManagerHint`), **browser password-manager tabs/vaults** (`about:logins`, Chrome Password Manager, Bitwarden/1Password/ProtonPass web vaults), and generated secrets/private keys are **never saved to history** — while leaving your system clipboard untouched so **immediate `Ctrl+V` pasting still works**. For extra visual privacy, toggle **Anti-Screenshot Shield** in **Settings → Privacy & Security Shield** (auto-hides on PrintScreen, focus loss, or active capture tools, and masks content on mouse leave — note that Linux X11 and `root`/`sudo` have kernel-level framebuffer access no user-space app can mathematically block).
 - **Safe to Delete the Cloned Repo:** Running `./install.sh` (without `--dev`) copies the code to `~/.local/share/clipfloat/app/`, so you can freely delete the downloaded `ClipFloat/` folder afterward.
-- **Quota-Friendly by Default:** Built with school/shared home-directory limits in mind (`50` items default, `5 MB` max single item, `50 MB` max image cache, `30 MB` LRU GIF cache). Lowering your history limit or deleting an image immediately deletes its PNG blob from disk.
-- **GIFs in Discord & Live Unlimited Search:** Leave GIF paste mode on **`Paste URL`** (default) so Discord embeds animated GIFs cleanly. The 12 built-in starter GIFs + Favorites (`★` and `+` custom URL) work with zero API key; for unlimited live search, grab a free API key from [KLIPY](https://klipy.com) or [GIPHY Developers](https://developers.giphy.com) and drop it into **Settings → GIF Live Search**.
+- **Quota-Friendly by Default:** Built with school/shared home-directory limits in mind (`50` unpinned items + `15` pinned items default, `5 MB` max single item, `50 MB` max image cache, `50 MB` LRU GIF cache). Lowering your limits or deleting an image immediately frees its disk space.
+- **Keyless Live GIF Search + History + Infinite Scroll:** Search GIFs straight from the GIF search bar **without signing in or adding any API key** — results load **10 at a time** and seamlessly fetch **10 more as you scroll**, cached up to **50 MB** (LRU), with a built-in **History** tab alongside **Discover** and **Favorites**. Leave paste mode on **`URL`** (default) for native Discord embeds; optionally add your own free [KLIPY](https://klipy.com) or [GIPHY](https://developers.giphy.com) API key in **Settings → GIF Live Search**.
 - **Where Your Data Lives:**
   - App install: `~/.local/share/clipfloat/app/`
   - History DB & image blobs: `~/.local/share/clipfloat/history.db` & `blobs/`
@@ -214,15 +214,15 @@ How the self-updater stays safe:
 | **Floating at Mouse** | Queries live X11 root pointer `(x, y)` on every summon, offsets slightly so you don't misclick card #1, and clamps cleanly inside the active monitor's available work area (multi-monitor safe). |
 | **5 Master Tabs** | **Clipboard** (`Ctrl+1`), **Emoji** (`Ctrl+2`), **GIF** (`Ctrl+3`), **Kaomoji / ASCII** (`Ctrl+4`), **Symbols** (`Ctrl+5`) — unified search bar filters whichever tab you're on in real time. |
 | **Smart Content Cards** | Automatically classifies **Code** (monospace preview + `CODE` badge), **Images** (rounded thumbnail + exact `W×H` & file size + inline lightbox preview), **Links** (`LINK` badge + 1-click browser open), **Colors** (live circular swatch for `#HEX`, `rgb()`, `hsl()`), **Files**, and **Text** — with char/line counts, relative time, and source app pills. |
-| **Your Own History Limit** | Slide or type any limit (`5`–`10000`, or `∞ Unlimited`) right inside the inline **Settings (`⚙`)** drawer. Pinned items are protected from eviction by default. |
-| **Home-Quota Safety** | Configurable max single item size (default `5 MB`), max total image cache (default `50 MB`), `30 MB` LRU GIF cache, and automatic orphan-blob cleanup on disk — built for quota-limited school home directories. |
+| **History & Pin Limits (Windows Order)** | Configure both your **History Limit** (`5`–`10000` or `∞`) and **Pin Limit** (default `15`, configurable `1`–`500` or `∞`) inside **Settings (`⚙`)**. Follows authentic **Windows 11 chronological order**: every new copy lands strictly at the **very top** (even above pinned items), while older pinned items safely stay protected and naturally settle toward the bottom as unpinned copies prune or clear on reboot. |
+| **Home-Quota Safety** | Configurable max single item size (default `5 MB`), max total image cache (default `50 MB`), configurable **`50 MB` LRU GIF cache**, and automatic orphan-blob cleanup on disk — built for quota-limited school home directories. |
 | **Dump Everything Anywhere** | Press **`Win + Alt + V`** in Discord, Terminator, VS Code, or any browser to merge & paste your entire history **without opening the popup** (with a subtle non-focus-stealing cursor toast). Or press **`Ctrl + D`** inside ClipFloat to choose scope (`All`, `Filtered`, `Pinned`, `Selected`), order (`Oldest → Newest` / `Newest → Oldest`), custom separator (`\n`, `\n\n`, space, comma, custom), live preview, **Paste All**, **Copy**, or **Export** (`.txt` / `.md` / `.json` + image folder). |
 | **Terminal-Aware Paste** | Inspects the focused window's `WM_CLASS` before summoning; sends **`Ctrl+Shift+V`** to terminals (`terminator`, `gnome-terminal`, `kitty`, `alacritty`, `konsole`, `tilix`, `xterm`, etc.) and **`Ctrl+V`** everywhere else. |
 | **X11 Persistence** | Detects when the X11 selection owner window closes (`XGetSelectionOwner == None`) and immediately re-asserts your latest cached entry so your clipboard never dies. |
-| **Privacy Shield** | Automatically skips copies from **KeePassXC**, 1Password, Bitwarden, Enpass, `gnome-keyring`, or any app setting password MIME hints (`x-kde-passwordManagerHint`, `application/x-password`). Includes a 1-click **Pause** button and editable ignore list. |
+| **Privacy & Security Shield** | Automatically skips saving copies from **KeePassXC**, 1Password, Bitwarden, Enpass, `gnome-keyring`, password MIME hints, **browser password vaults** (`about:logins`, Chrome Password Manager, web vaults), and generated secrets/private keys while keeping **immediate `Ctrl+V` pasting intact**. Includes an optional **Anti-Screenshot Shield** (auto-hides on PrintScreen/capture tools/focus loss + hover-to-reveal Privacy Curtain). |
 | **Zero-Tofu Icons & Emojis** | Every UI icon is an inline **vector SVG** rendered at 2x DPI via `QtSvg`. Every emoji in the Emoji tab renders as a cached **72×72 full-color Twemoji PNG** — zero missing-glyph boxes even on systems with zero emoji fonts. All kaomojis & symbols are font-charset verified. |
-| **Modern Full-Bleed GIFs** | Sleek edge-to-edge rounded cover-cropped GIF cards (no black letterbox bars) with hover scrim titles, floating glass favorite pills (`★`), cyan hover rings, automatic pause when hidden (zero background CPU), 12 cached starter reaction GIFs, `+` custom GIF URLs, **`Paste: URL`** (native Discord embeds) vs **`Paste: GIF`**, and built-in **KLIPY v2** & **GIPHY** live API search. |
-| **Zero-SSH HTTPS Updates** | Check for updates and install the latest GitHub build straight from **Settings (`⚙`) → App Updates** or `clipfloat --update` — pure HTTPS (no SSH keys or `git`), syntax-verified, atomic swap with `.bak` rollback, preserving all user history & settings. |
+| **Modern Keyless GIFs** | Sleek edge-to-edge rounded cover-cropped GIF cards (zero black bars) with **keyless live search**, **10-by-10 infinite scroll**, **`50 MB` LRU disk cache**, **Discover / History / Favorites** tabs, hover scrim titles, floating glass favorite pills (`★`), cyan hover rings, automatic pause when hidden (0% idle CPU), `URL` vs `IMG` paste mode, and optional **KLIPY v2** / **GIPHY** API key support. |
+| **Reboot Updates & Badge Dot** | Automatically checks GitHub over HTTPS after every reboot, lights up a **cyan notification dot on the top-right of the Settings (`⚙`) icon** when an update is ready, and offers an optional **Auto-Update** toggle (OFF by default) plus 1-click **Install Update** (zero SSH/git/sudo, atomic `.bak` rollback). |
 
 ---
 
@@ -522,7 +522,7 @@ ClipFloat/
 │       ├── ui_drawers.py         # Inline Dump All, Settings + Updates, Edit & Image drawers
 │       └── ui_tabs.py            # Emoji, Modern Full-Bleed GIF, Kaomoji & Symbols tabs
 └── tests/
-    └── test_clipfloat.py         # 17 automated unit, IPC, HTTPS updater, SVG & Qt5 UI tests
+    └── test_clipfloat.py         # 20 automated unit, IPC, HTTPS updater, security & Qt5 UI tests
 ```
 
 ---
@@ -575,9 +575,11 @@ Stored at `~/.local/share/clipfloat/config.json` (most options are editable live
 ```json
 {
   "max_history": 50,
+  "max_pinned": 15,
   "protect_pinned": true,
   "max_item_size_mb": 5.0,
   "max_image_cache_mb": 50.0,
+  "max_gif_cache_mb": 50.0,
   "clear_unpinned_on_boot": false,
   "deduplicate": true,
   "auto_paste": true,
@@ -591,6 +593,10 @@ Stored at `~/.local/share/clipfloat/config.json` (most options are editable live
   "dump_order": "oldest_first",
   "dump_scope": "all",
   "enable_x11_persistence": true,
+  "auto_check_updates_on_boot": true,
+  "auto_update": false,
+  "anti_screenshot": false,
+  "block_browser_passwords": true,
   "gif_provider": "klipy",
   "gif_api_key": "",
   "gif_paste_mode": "url",
@@ -607,7 +613,7 @@ Stored at `~/.local/share/clipfloat/config.json` (most options are editable live
 # Editable dev install (edits to src/ take effect on daemon restart)
 ./install.sh --dev
 
-# Run all 17 automated unit, SVG, C-trigger IPC, HTTPS updater & offscreen PyQt5 UI tests
+# Run all 20 automated unit, SVG, C-trigger IPC, HTTPS updater, security & offscreen PyQt5 UI tests
 QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 ```
 

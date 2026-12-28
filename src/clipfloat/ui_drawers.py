@@ -330,7 +330,7 @@ class DumpDrawer(QFrame):
 
 
 class SettingsDrawer(QFrame):
-    """Inline Fluent settings drawer for limits, hotkeys, GIF API, quota, behavior & privacy."""
+    """Inline Fluent settings drawer for limits, hotkeys, GIF API, quota, security & updates."""
 
     back_requested = pyqtSignal()
     config_updated = pyqtSignal()
@@ -341,6 +341,7 @@ class SettingsDrawer(QFrame):
     clear_unpinned_requested = pyqtSignal()
     clear_all_requested = pyqtSignal()
     restart_after_update_requested = pyqtSignal()
+    update_badge_changed = pyqtSignal(bool)
     _update_check_done = pyqtSignal(object)
     _update_apply_done = pyqtSignal(bool, str)
 
@@ -349,6 +350,7 @@ class SettingsDrawer(QFrame):
         self.config = config
         self._confirm_clear_all = False
         self._preset_btns: dict[int, QPushButton] = {}
+        self._pin_preset_btns: dict[int, QPushButton] = {}
         self._pending_remote_sha = ""
         self._update_busy = False
         self._update_check_done.connect(self._on_update_check_done)
@@ -370,8 +372,8 @@ class SettingsDrawer(QFrame):
         lay.setContentsMargins(0, 0, 4, 8)
         lay.setSpacing(10)
 
-        # ── 1. History Limit ──────────────────────────────────────
-        sec_limit = self._make_section("HISTORY LIMIT")
+        # ── 1. History & Pin Limits ───────────────────────────────
+        sec_limit = self._make_section("HISTORY & PIN LIMITS")
         sl = sec_limit.layout()
 
         self._usage_lbl = QLabel("")
@@ -379,6 +381,11 @@ class SettingsDrawer(QFrame):
         self._usage_lbl.setWordWrap(True)
         self._usage_lbl.setMinimumWidth(0)
         sl.addWidget(self._usage_lbl)
+
+        lbl_hist = QLabel("Max unpinned copies (newest always at top):")
+        lbl_hist.setObjectName("MetaLabel")
+        lbl_hist.setWordWrap(True)
+        sl.addWidget(lbl_hist)
 
         limit_row = QHBoxLayout()
         limit_row.setSpacing(8)
@@ -405,6 +412,37 @@ class SettingsDrawer(QFrame):
             preset_row.addWidget(btn)
         preset_row.addStretch(1)
         sl.addLayout(preset_row)
+
+        lbl_pin = QLabel("Max pinned items (protected at bottom over time, default 15):")
+        lbl_pin.setObjectName("MetaLabel")
+        lbl_pin.setWordWrap(True)
+        sl.addWidget(lbl_pin)
+
+        pin_row = QHBoxLayout()
+        pin_row.setSpacing(8)
+        self._pin_slider = QSlider(Qt.Horizontal)
+        self._pin_slider.setRange(1, 100)
+        self._pin_slider.valueChanged.connect(self._on_pin_slider_changed)
+        pin_row.addWidget(self._pin_slider, 1)
+
+        self._pin_spin = QSpinBox()
+        self._pin_spin.setRange(1, 500)
+        self._pin_spin.setFixedWidth(78)
+        self._pin_spin.valueChanged.connect(self._on_pin_spin_changed)
+        pin_row.addWidget(self._pin_spin)
+        sl.addLayout(pin_row)
+
+        pin_preset_row = QHBoxLayout()
+        pin_preset_row.setSpacing(5)
+        for val, text in ((5, "5"), (15, "15"), (30, "30"), (50, "50"), (0, "∞ Unlimited")):
+            btn = QPushButton(text)
+            btn.setObjectName("ChipBtn")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _c, v=val: self._apply_pin_preset(v))
+            self._pin_preset_btns[val] = btn
+            pin_preset_row.addWidget(btn)
+        pin_preset_row.addStretch(1)
+        sl.addLayout(pin_preset_row)
 
         self._protect_pinned = ToggleSwitch(self.config.protect_pinned)
         self._protect_pinned.toggled.connect(self._on_toggle_changed)
@@ -454,9 +492,9 @@ class SettingsDrawer(QFrame):
         lay.addWidget(sec_hk)
 
         # ── 3. GIF Search API (Optional) ──────────────────────────
-        sec_gif = self._make_section("GIF LIVE SEARCH (OPTIONAL)")
+        sec_gif = self._make_section("GIF LIVE SEARCH (OPTIONAL API KEY)")
         gl = sec_gif.layout()
-        g_hint = QLabel("Starter GIFs & Favorites work with no key. Add a free KLIPY or GIPHY key for unlimited search:")
+        g_hint = QLabel("Keyless live GIF search & 50 MB cache work out of the box. Optionally add your own KLIPY or GIPHY key:")
         g_hint.setObjectName("MetaLabel")
         g_hint.setWordWrap(True)
         gl.addWidget(g_hint)
@@ -531,6 +569,17 @@ class SettingsDrawer(QFrame):
         row_cache_mb.addWidget(self._max_cache_spin)
         ql.addLayout(row_cache_mb)
 
+        row_gif_mb = QHBoxLayout()
+        row_gif_mb.addWidget(QLabel("Max GIF cache (MB)"))
+        row_gif_mb.addStretch(1)
+        self._max_gif_cache_spin = QDoubleSpinBox()
+        self._max_gif_cache_spin.setRange(10.0, 500.0)
+        self._max_gif_cache_spin.setSingleStep(10.0)
+        self._max_gif_cache_spin.setFixedWidth(82)
+        self._max_gif_cache_spin.valueChanged.connect(self._on_quota_changed)
+        row_gif_mb.addWidget(self._max_gif_cache_spin)
+        ql.addLayout(row_gif_mb)
+
         op_row = QHBoxLayout()
         op_row.addWidget(QLabel("Panel Opacity"))
         self._opacity_val_lbl = QLabel("98%")
@@ -545,10 +594,35 @@ class SettingsDrawer(QFrame):
         ql.addWidget(self._opacity_slider)
         lay.addWidget(sec_quota)
 
-        # ── 6. Privacy Shield ─────────────────────────────────────
-        sec_priv = self._make_section("PRIVACY SHIELD (IGNORED APPS)")
+        # ── 6. Privacy & Security Shield ──────────────────────────
+        sec_priv = self._make_section("PRIVACY & SECURITY SHIELD")
         pl = sec_priv.layout()
-        hint = QLabel("Copies from these apps are never saved (comma-separated):")
+
+        self._block_browser_pw = ToggleSwitch(self.config.block_browser_passwords)
+        self._block_browser_pw.toggled.connect(self._on_toggle_changed)
+        pl.addLayout(
+            self._toggle_row("Never save browser & vault passwords", self._block_browser_pw)
+        )
+        pw_note = QLabel(
+            "Skips saving passwords from browser vaults, password managers & secret tokens — immediate Ctrl+V paste still works."
+        )
+        pw_note.setObjectName("MetaLabel")
+        pw_note.setWordWrap(True)
+        pl.addWidget(pw_note)
+
+        self._anti_screenshot = ToggleSwitch(self.config.anti_screenshot)
+        self._anti_screenshot.toggled.connect(self._on_toggle_changed)
+        pl.addLayout(
+            self._toggle_row("Anti-Screenshot Shield (auto-hide & mask)", self._anti_screenshot)
+        )
+        ss_note = QLabel(
+            "Hides/masks ClipFloat on PrintScreen, capture tools & focus loss. Note: Linux X11 & root/sudo have kernel screen access no user-space app can block."
+        )
+        ss_note.setObjectName("MetaLabel")
+        ss_note.setWordWrap(True)
+        pl.addWidget(ss_note)
+
+        hint = QLabel("Ignored apps (comma-separated):")
         hint.setObjectName("MetaLabel")
         hint.setWordWrap(True)
         pl.addWidget(hint)
@@ -572,6 +646,14 @@ class SettingsDrawer(QFrame):
         self._upd_status_lbl.setObjectName("MetaLabel")
         self._upd_status_lbl.setWordWrap(True)
         updl.addWidget(self._upd_status_lbl)
+
+        self._check_on_boot = ToggleSwitch(self.config.auto_check_updates_on_boot)
+        self._check_on_boot.toggled.connect(self._on_toggle_changed)
+        updl.addLayout(self._toggle_row("Check for updates after every reboot", self._check_on_boot))
+
+        self._auto_update = ToggleSwitch(self.config.auto_update)
+        self._auto_update.toggled.connect(self._on_toggle_changed)
+        updl.addLayout(self._toggle_row("Auto-install updates automatically", self._auto_update))
 
         upd_btns = QHBoxLayout()
         upd_btns.setSpacing(6)
@@ -642,8 +724,9 @@ class SettingsDrawer(QFrame):
         self._clear_all_btn.setText("Clear All History")
 
         limit_str = "∞" if self.config.max_history == 0 else str(self.config.max_history)
+        pin_lim_str = "∞" if self.config.max_pinned == 0 else str(self.config.max_pinned)
         self._usage_lbl.setText(
-            f"Storing {unpinned} / {limit_str} unpinned · {pinned} pinned · {format_size(img_bytes)} images"
+            f"Storing {unpinned} / {limit_str} unpinned · {pinned} / {pin_lim_str} pinned · {format_size(img_bytes)} images"
         )
 
         is_unlimited = self.config.max_history == 0
@@ -658,18 +741,37 @@ class SettingsDrawer(QFrame):
         self._limit_spin.blockSignals(False)
         self._sync_preset_chips()
 
+        pin_unlim = self.config.max_pinned == 0
+        self._pin_slider.blockSignals(True)
+        self._pin_spin.blockSignals(True)
+        self._pin_slider.setEnabled(not pin_unlim)
+        self._pin_spin.setEnabled(not pin_unlim)
+        if not pin_unlim:
+            self._pin_slider.setValue(min(100, max(1, self.config.max_pinned)))
+            self._pin_spin.setValue(max(1, self.config.max_pinned))
+        self._pin_slider.blockSignals(False)
+        self._pin_spin.blockSignals(False)
+        self._sync_pin_preset_chips()
+
         self._protect_pinned.setChecked(self.config.protect_pinned, animate=False)
         self._auto_paste.setChecked(self.config.auto_paste, animate=False)
         self._keep_on_boot.setChecked(not self.config.clear_unpinned_on_boot, animate=False)
         self._dedup.setChecked(self.config.deduplicate, animate=False)
         self._persist_x11.setChecked(self.config.enable_x11_persistence, animate=False)
+        self._block_browser_pw.setChecked(self.config.block_browser_passwords, animate=False)
+        self._anti_screenshot.setChecked(self.config.anti_screenshot, animate=False)
+        self._check_on_boot.setChecked(self.config.auto_check_updates_on_boot, animate=False)
+        self._auto_update.setChecked(self.config.auto_update, animate=False)
 
         self._max_item_spin.blockSignals(True)
         self._max_cache_spin.blockSignals(True)
+        self._max_gif_cache_spin.blockSignals(True)
         self._max_item_spin.setValue(self.config.max_item_size_mb)
         self._max_cache_spin.setValue(self.config.max_image_cache_mb)
+        self._max_gif_cache_spin.setValue(self.config.max_gif_cache_mb)
         self._max_item_spin.blockSignals(False)
         self._max_cache_spin.blockSignals(False)
+        self._max_gif_cache_spin.blockSignals(False)
 
         pct = int(round(self.config.window_opacity * 100))
         self._opacity_slider.blockSignals(True)
@@ -704,6 +806,47 @@ class SettingsDrawer(QFrame):
             btn.setProperty("active", "true" if active else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+
+    def _sync_pin_preset_chips(self) -> None:
+        for val, btn in self._pin_preset_btns.items():
+            active = self.config.max_pinned == val
+            btn.setProperty("active", "true" if active else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _apply_pin_preset(self, val: int) -> None:
+        self.config.max_pinned = val
+        is_unlim = val == 0
+        self._pin_slider.blockSignals(True)
+        self._pin_spin.blockSignals(True)
+        self._pin_slider.setEnabled(not is_unlim)
+        self._pin_spin.setEnabled(not is_unlim)
+        if not is_unlim:
+            self._pin_slider.setValue(min(100, val))
+            self._pin_spin.setValue(val)
+        self._pin_slider.blockSignals(False)
+        self._pin_spin.blockSignals(False)
+        self._sync_pin_preset_chips()
+        self.config.save()
+        self.config_updated.emit()
+
+    def _on_pin_slider_changed(self, val: int) -> None:
+        self._pin_spin.blockSignals(True)
+        self._pin_spin.setValue(val)
+        self._pin_spin.blockSignals(False)
+        self.config.max_pinned = val
+        self._sync_pin_preset_chips()
+        self.config.save()
+        self.config_updated.emit()
+
+    def _on_pin_spin_changed(self, val: int) -> None:
+        self._pin_slider.blockSignals(True)
+        self._pin_slider.setValue(min(100, val))
+        self._pin_slider.blockSignals(False)
+        self.config.max_pinned = val
+        self._sync_pin_preset_chips()
+        self.config.save()
+        self.config_updated.emit()
 
     def _apply_limit_preset(self, val: int) -> None:
         self.config.max_history = val
@@ -742,6 +885,7 @@ class SettingsDrawer(QFrame):
     def _on_quota_changed(self) -> None:
         self.config.max_item_size_mb = float(self._max_item_spin.value())
         self.config.max_image_cache_mb = float(self._max_cache_spin.value())
+        self.config.max_gif_cache_mb = float(self._max_gif_cache_spin.value())
         self.config.save()
         self.config_updated.emit()
 
@@ -751,6 +895,10 @@ class SettingsDrawer(QFrame):
         self.config.clear_unpinned_on_boot = not self._keep_on_boot.isChecked()
         self.config.deduplicate = self._dedup.isChecked()
         self.config.enable_x11_persistence = self._persist_x11.isChecked()
+        self.config.block_browser_passwords = self._block_browser_pw.isChecked()
+        self.config.anti_screenshot = self._anti_screenshot.isChecked()
+        self.config.auto_check_updates_on_boot = self._check_on_boot.isChecked()
+        self.config.auto_update = self._auto_update.isChecked()
         self.config.save()
         self.config_updated.emit()
 
@@ -794,6 +942,10 @@ class SettingsDrawer(QFrame):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def apply_update_check_result(self, res: UpdateCheckResult) -> None:
+        """Update UI labels and badge state from either a manual or automatic reboot check."""
+        self._on_update_check_done(res)
+
     def _on_update_check_done(self, res: UpdateCheckResult) -> None:
         self._update_busy = False
         self._check_upd_btn.setEnabled(True)
@@ -808,10 +960,12 @@ class SettingsDrawer(QFrame):
             self._upd_status_lbl.setStyleSheet("color: #60CDFF; font-size: 11px;")
             self._upd_status_lbl.setText(f"Update available ({short}): {res.remote_message}")
             self._apply_upd_btn.setText("Install Update")
+            self.update_badge_changed.emit(True)
         else:
             self._upd_status_lbl.setStyleSheet("color: #6CCB5F; font-size: 11px;")
             self._upd_status_lbl.setText(f"Up to date ({short} · {res.remote_date})")
             self._apply_upd_btn.setText("Reinstall Latest")
+            self.update_badge_changed.emit(False)
 
     def _on_apply_update_clicked(self) -> None:
         if self._update_busy:
@@ -834,6 +988,7 @@ class SettingsDrawer(QFrame):
         self._check_upd_btn.setEnabled(True)
         self._apply_upd_btn.setEnabled(True)
         if ok:
+            self.update_badge_changed.emit(False)
             self._upd_status_lbl.setStyleSheet("color: #6CCB5F; font-size: 11px;")
             self._upd_status_lbl.setText(f"{msg} — restarting…")
             self.restart_after_update_requested.emit()

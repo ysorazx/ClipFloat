@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS items (
     use_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_items_pinned_updated ON items(pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_items_hash ON items(content_hash);
 CREATE INDEX IF NOT EXISTS idx_items_type ON items(item_type);
 """
@@ -302,10 +303,12 @@ class ClipboardStore:
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         limit_sql = f"LIMIT {int(limit)}" if limit is not None else ""
+        # Strictly chronological (Windows 11 style): newest copies always at the top,
+        # even above pinned items — older pinned items naturally settle toward the bottom.
         sql = f"""
             SELECT * FROM items
             {where}
-            ORDER BY pinned DESC, updated_at DESC, id DESC
+            ORDER BY updated_at DESC, id DESC
             {limit_sql}
         """
         rows = self.conn.execute(sql, params).fetchall()
@@ -344,25 +347,78 @@ class ClipboardStore:
         ).fetchone()
         return int(row["s"] or 0)
 
-    def toggle_pin(self, item_id: int) -> Optional[ClipboardItem]:
+    def try_toggle_pin(
+        self, item_id: int, max_pinned: int = 15
+    ) -> Tuple[Optional[ClipboardItem], bool]:
+        """Toggle pin state while enforcing max_pinned (0 = unlimited).
+
+        Returns (item, hit_limit). Never changes updated_at so chronological order is preserved.
+        """
         item = self.get_item(item_id)
         if not item:
-            return None
-        new_pin = 0 if item.pinned else 1
-        self.conn.execute("UPDATE items SET pinned = ? WHERE id = ?", (new_pin, item_id))
-        self.conn.commit()
-        return self.get_item(item_id)
+            return None, False
+        if item.pinned:
+            self.conn.execute("UPDATE items SET pinned = 0 WHERE id = ?", (item_id,))
+            self.conn.commit()
+            return self.get_item(item_id), False
 
-    def set_pinned(self, item_ids: Iterable[int], pinned: bool) -> None:
+        if max_pinned > 0:
+            _, _, pinned_cnt = self.counts()
+            if pinned_cnt >= max_pinned:
+                return item, True
+
+        self.conn.execute("UPDATE items SET pinned = 1 WHERE id = ?", (item_id,))
+        self.conn.commit()
+        return self.get_item(item_id), False
+
+    def toggle_pin(self, item_id: int, max_pinned: int = 0) -> Optional[ClipboardItem]:
+        item, _hit = self.try_toggle_pin(item_id, max_pinned=max_pinned)
+        return item
+
+    def set_pinned(
+        self, item_ids: Iterable[int], pinned: bool, max_pinned: int = 0
+    ) -> Tuple[int, int]:
+        """Batch pin/unpin items respecting max_pinned. Returns (changed_count, skipped_count)."""
         ids = list(item_ids)
         if not ids:
-            return
+            return 0, 0
+        if not pinned:
+            placeholders = ",".join("?" for _ in ids)
+            cur = self.conn.execute(
+                f"UPDATE items SET pinned = 0 WHERE id IN ({placeholders}) AND pinned = 1",
+                ids,
+            )
+            self.conn.commit()
+            return int(cur.rowcount or 0), 0
+
+        # Pinning: only count items not already pinned
         placeholders = ",".join("?" for _ in ids)
-        self.conn.execute(
-            f"UPDATE items SET pinned = ? WHERE id IN ({placeholders})",
-            [1 if pinned else 0, *ids],
+        rows = self.conn.execute(
+            f"SELECT id FROM items WHERE id IN ({placeholders}) AND pinned = 0 ORDER BY updated_at DESC, id DESC",
+            ids,
+        ).fetchall()
+        to_pin = [int(r["id"]) for r in rows]
+        if not to_pin:
+            return 0, 0
+
+        skipped = 0
+        if max_pinned > 0:
+            _, _, current_pinned = self.counts()
+            available = max(0, max_pinned - current_pinned)
+            if len(to_pin) > available:
+                skipped = len(to_pin) - available
+                to_pin = to_pin[:available]
+
+        if not to_pin:
+            return 0, skipped
+
+        ph2 = ",".join("?" for _ in to_pin)
+        cur = self.conn.execute(
+            f"UPDATE items SET pinned = 1 WHERE id IN ({ph2})",
+            to_pin,
         )
         self.conn.commit()
+        return int(cur.rowcount or 0), skipped
 
     def update_text(self, item_id: int, new_text: str) -> Optional[ClipboardItem]:
         item = self.get_item(item_id)
@@ -385,9 +441,10 @@ class ClipboardStore:
         return self.get_item(item_id)
 
     def mark_used(self, item_id: int) -> None:
+        # Increment usage count without reordering chronological copy history
         self.conn.execute(
-            "UPDATE items SET use_count = use_count + 1, updated_at = ? WHERE id = ?",
-            (time.time(), item_id),
+            "UPDATE items SET use_count = use_count + 1 WHERE id = ?",
+            (item_id,),
         )
         self.conn.commit()
 
@@ -446,10 +503,27 @@ class ClipboardStore:
         return cur.rowcount
 
     def enforce_limits(self, config: ClipFloatConfig) -> int:
-        """Prune excess items according to user's max_history & max_image_cache_mb."""
+        """Prune excess items according to user's max_pinned, max_history & max_image_cache_mb."""
         deleted_total = 0
 
-        # 1. History count limit
+        # 1. Pin count limit (if user lowered max_pinned, unpin oldest excess pinned items)
+        if config.max_pinned > 0:
+            excess_pins = self.conn.execute(
+                """
+                SELECT id FROM items
+                WHERE pinned = 1
+                ORDER BY updated_at DESC, id DESC
+                LIMIT -1 OFFSET ?
+                """,
+                (config.max_pinned,),
+            ).fetchall()
+            if excess_pins:
+                ep_ids = [int(r["id"]) for r in excess_pins]
+                ph = ",".join("?" for _ in ep_ids)
+                self.conn.execute(f"UPDATE items SET pinned = 0 WHERE id IN ({ph})", ep_ids)
+                self.conn.commit()
+
+        # 2. History count limit
         if config.max_history > 0:
             if config.protect_pinned:
                 rows = self.conn.execute(
@@ -465,7 +539,7 @@ class ClipboardStore:
                 rows = self.conn.execute(
                     """
                     SELECT id, blob_path FROM items
-                    ORDER BY pinned DESC, updated_at DESC, id DESC
+                    ORDER BY updated_at DESC, id DESC
                     LIMIT -1 OFFSET ?
                     """,
                     (config.max_history,),
@@ -474,7 +548,7 @@ class ClipboardStore:
                 ids = [int(r["id"]) for r in rows]
                 deleted_total += self.delete_items(ids)
 
-        # 2. Image cache storage cap (protect home-dir quota)
+        # 3. Image cache storage cap (protect home-dir quota)
         cap_bytes = int(config.max_image_cache_mb * 1024 * 1024)
         total_img_bytes = self.image_cache_bytes()
         if total_img_bytes > cap_bytes:
