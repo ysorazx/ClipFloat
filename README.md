@@ -1,0 +1,546 @@
+<div align="center">
+
+<img src="https://media.giphy.com/media/GeimqsH0TLDt4tScGw/giphy.gif" width="150" alt="Cat Vibing" />
+
+# ClipFloat
+
+### A Windows 11 Fluent Dark Floating Clipboard & Expression Panel for Linux (X11)
+
+**Zero `sudo` · Zero GNOME extensions · `< 1 ms` C socket wakeup · Follows your mouse cursor · Global Instant Dump Anywhere**
+
+[![Platform](https://img.shields.io/badge/Platform-Linux%20X11-2b2b2b?style=for-the-badge&logo=linux&logoColor=60CDFF)](https://github.com/ysorazx/ClipFloat)
+[![Python](https://img.shields.io/badge/Python-3.8%2B-2b2b2b?style=for-the-badge&logo=python&logoColor=60CDFF)](https://www.python.org/)
+[![PyQt5](https://img.shields.io/badge/UI-PyQt5%20%2B%20SVG-2b2b2b?style=for-the-badge&logo=qt&logoColor=60CDFF)](https://riverbankcomputing.com/software/pyqt/)
+[![C Trigger](https://img.shields.io/badge/IPC%20Trigger-C%20%3C1ms-2b2b2b?style=for-the-badge&logo=c&logoColor=60CDFF)](src/trigger/clipfloat_trigger.c)
+[![Zero Sudo](https://img.shields.io/badge/Install-100%25%20User--Space-2b2b2b?style=for-the-badge&logoColor=6CCB5F)](#quick-install-clone-anywhere--no-sudo)
+[![License](https://img.shields.io/badge/License-MIT-2b2b2b?style=for-the-badge)](LICENSE)
+
+<br/>
+
+> *"All GNOME extensions are locked down on this school machine and I have no `sudo`… fine, I'll build my own Windows 11 `Win+V` in user space — with instant dump-everything, GIFs, full-color emojis, and kaomojis."*
+
+</div>
+
+---
+
+## Table of Contents
+
+1. [Why ClipFloat Exists](#why-clipfloat-exists)
+2. [Visual Showcase](#visual-showcase)
+3. [Quick Install (Clone Anywhere — No `sudo`)](#quick-install-clone-anywhere--no-sudo)
+4. [Complete Feature Breakdown](#complete-feature-breakdown)
+5. [System Architecture (Mermaid Maps)](#system-architecture-mermaid-maps)
+   - [High-Level Process & IPC Topology](#1-high-level-process--ipc-topology)
+   - [Clipboard Capture, Privacy Shield & X11 Persistence Pipeline](#2-clipboard-capture-privacy-shield--x11-persistence-pipeline)
+   - [Low-Level Auto-Paste & Global Instant Dump Choreography](#3-low-level-auto-paste--global-instant-dump-choreography)
+   - [Data Model & Persistence Schema](#4-data-model--persistence-schema)
+   - [Codebase & Module Dependency Map](#5-codebase--module-dependency-map)
+6. [Low-Level Engineering Deep Dive](#low-level-engineering-deep-dive)
+7. [Libraries & Tech Stack Explained](#libraries--tech-stack-explained)
+8. [Repository Structure](#repository-structure)
+9. [Keyboard Shortcuts & Controls](#keyboard-shortcuts--controls)
+10. [CLI Reference](#cli-reference)
+11. [Configuration Reference (`config.json`)](#configuration-reference-configjson)
+12. [Running Tests & Development](#running-tests--development)
+13. [Troubleshooting & Uninstall](#troubleshooting--uninstall)
+
+---
+
+## Why ClipFloat Exists
+
+<p align="right">
+  <img src="https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/200w.gif" width="155" align="right" alt="This Is Fine" />
+</p>
+
+On locked-down Linux workstations (like 42 / 1337 school clusters, university labs, or corporate Ubuntu X11 machines):
+
+- **GNOME Extensions are locked down via `dconf`** (`disable-user-extensions = true`) → Pano, Clipboard Indicator, and Blur my Shell won't load.
+- **No `sudo` access** → you can't `apt install` system daemons, `xdotool`, or system emoji fonts.
+- **Closing an X11 app wipes the clipboard** → copy a link, close the browser tab/window, press `Ctrl+V`, and *nothing pastes*.
+- **No color emoji font installed** → Unicode emojis render as empty `▯` tofu rectangles.
+- **Copying 10 snippets and pasting them one-by-one into Discord, docs, or a terminal is painful.**
+
+**ClipFloat** solves every single one of those problems completely in **user space (`~/.local/`)** using libraries already pre-installed on standard Linux X11 desktops.
+
+---
+
+## Visual Showcase
+
+<div align="center">
+
+| Clipboard History (`Ctrl+1`) | Full-Color Emoji (`Ctrl+2`) | Animated GIFs (`Ctrl+3`) |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/clipboard.png" width="265" alt="Clipboard Tab" /> | <img src="docs/screenshots/emoji.png" width="265" alt="Emoji Tab" /> | <img src="docs/screenshots/gif.png" width="265" alt="GIF Tab" /> |
+
+| Kaomoji & ASCII (`Ctrl+4`) | Symbols (`Ctrl+5`) | Dump Everything (`Ctrl+D`) |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/kaomoji.png" width="265" alt="Kaomoji Tab" /> | <img src="docs/screenshots/symbols.png" width="265" alt="Symbols Tab" /> | <img src="docs/screenshots/dump.png" width="265" alt="Dump Drawer" /> |
+
+| Inline Settings & Limits (`Ctrl+,`) |
+| :---: |
+| <img src="docs/screenshots/settings.png" width="280" alt="Settings Drawer" /> |
+
+</div>
+
+---
+
+## Quick Install (Clone Anywhere — No `sudo`)
+
+<img src="https://media.giphy.com/media/JIX9t2j0ZTN9S/200w.gif" width="130" align="right" alt="Hacker Cat Typing" />
+
+Clone into **any directory** (`/tmp`, `~`, `/goinfre`, wherever) and run `./install.sh` — **and boom**:
+
+```bash
+git clone https://github.com/ysorazx/ClipFloat.git
+cd ClipFloat
+./install.sh
+```
+
+What `./install.sh` automatically does (zero `sudo`):
+1. Finds a Python 3 interpreter with `PyQt5` (automatically bypassing `pyenv`/venv shims that lack system Qt5).
+2. Copies the app standalone into `~/.local/share/clipfloat/app/` *(you can delete or move the cloned folder afterward and ClipFloat keeps working!)*.
+3. Compiles `src/trigger/clipfloat_trigger.c` with `gcc`/`clang`/`cc` into `~/.local/bin/clipfloat-trigger` (`< 1 ms` hotkey trigger).
+4. Installs `~/.local/bin/clipfloat` CLI & daemon launcher.
+5. Writes `~/.config/autostart/clipfloat.desktop` so the background daemon starts automatically on every login.
+6. Registers both GNOME global shortcuts cleanly (preserving all your existing shortcuts):
+   - **`Super + V`** (`Win + V`) → Open/close ClipFloat right at your mouse cursor
+   - **`Super + Alt + V`** (`Win + Alt + V`) → **Instant Dump Everything** directly into whatever app you're in
+7. Pre-caches all 196 full-color Twemoji PNGs & 12 starter reaction GIFs locally.
+8. Starts the background daemon immediately.
+
+### Installer Flags
+
+| Flag | Effect |
+| :--- | :--- |
+| `./install.sh` | Standalone user-space install into `~/.local/share/clipfloat/app` (recommended) |
+| `./install.sh --dev` | Editable install pointing directly to your cloned repo's `src/` |
+| `./install.sh --no-start` | Install everything without starting the daemon yet |
+| `./install.sh --no-cache` | Skip pre-downloading the Twemoji & starter GIF cache |
+
+> **Non-GNOME desktops (KDE, XFCE, i3, Awesome, bspwm, etc.):** Bind these two commands in your WM/DE shortcut settings:
+> - Open popup: `~/.local/bin/clipfloat-trigger toggle`
+> - Instant Dump All: `~/.local/bin/clipfloat-trigger quick-dump`
+
+---
+
+## Complete Feature Breakdown
+
+| Category | What ClipFloat Does |
+| :--- | :--- |
+| **Floating at Mouse** | Queries live X11 root pointer `(x, y)` on every summon, offsets slightly so you don't misclick card #1, and clamps cleanly inside the active monitor's available work area (multi-monitor safe). |
+| **5 Master Tabs** | **Clipboard** (`Ctrl+1`), **Emoji** (`Ctrl+2`), **GIF** (`Ctrl+3`), **Kaomoji / ASCII** (`Ctrl+4`), **Symbols** (`Ctrl+5`) — unified search bar filters whichever tab you're on in real time. |
+| **Smart Content Cards** | Automatically classifies **Code** (monospace preview + `CODE` badge), **Images** (rounded thumbnail + exact `W×H` & file size + inline lightbox preview), **Links** (`LINK` badge + 1-click browser open), **Colors** (live circular swatch for `#HEX`, `rgb()`, `hsl()`), **Files**, and **Text** — with char/line counts, relative time, and source app pills. |
+| **Your Own History Limit** | Slide or type any limit (`5`–`10000`, or `∞ Unlimited`) right inside the inline **Settings (`⚙`)** drawer. Pinned items are protected from eviction by default. |
+| **Home-Quota Safety** | Configurable max single item size (default `5 MB`), max total image cache (default `50 MB`), `30 MB` LRU GIF cache, and automatic orphan-blob cleanup on disk — built for quota-limited school home directories. |
+| **Dump Everything Anywhere** | Press **`Win + Alt + V`** in Discord, Terminator, VS Code, or any browser to merge & paste your entire history **without opening the popup** (with a subtle non-focus-stealing cursor toast). Or press **`Ctrl + D`** inside ClipFloat to choose scope (`All`, `Filtered`, `Pinned`, `Selected`), order (`Oldest → Newest` / `Newest → Oldest`), custom separator (`\n`, `\n\n`, space, comma, custom), live preview, **Paste All**, **Copy**, or **Export** (`.txt` / `.md` / `.json` + image folder). |
+| **Terminal-Aware Paste** | Inspects the focused window's `WM_CLASS` before summoning; sends **`Ctrl+Shift+V`** to terminals (`terminator`, `gnome-terminal`, `kitty`, `alacritty`, `konsole`, `tilix`, `xterm`, etc.) and **`Ctrl+V`** everywhere else. |
+| **X11 Persistence** | Detects when the X11 selection owner window closes (`XGetSelectionOwner == None`) and immediately re-asserts your latest cached entry so your clipboard never dies. |
+| **Privacy Shield** | Automatically skips copies from **KeePassXC**, 1Password, Bitwarden, Enpass, `gnome-keyring`, or any app setting password MIME hints (`x-kde-passwordManagerHint`, `application/x-password`). Includes a 1-click **Pause** button and editable ignore list. |
+| **Zero-Tofu Icons & Emojis** | Every UI icon is an inline **vector SVG** rendered at 2x DPI via `QtSvg`. Every emoji in the Emoji tab renders as a cached **72×72 full-color Twemoji PNG** — zero missing-glyph boxes even on systems with zero emoji fonts. All kaomojis & symbols are font-charset verified. |
+| **GIFs That Actually Work** | Ships with 12 cached starter reaction GIFs, **Favorites (`★`)**, **`+` Add custom GIF URL**, **`Paste URL`** (native Discord embeds) vs **`Paste GIF`** image mode, and built-in **KLIPY v2** (Tenor replacement) & **GIPHY** live API search. |
+
+---
+
+## System Architecture (Mermaid Maps)
+
+<div align="center">
+  <img src="https://media.giphy.com/media/xT0xeJpnrWC4XWblEk/200w.gif" width="160" alt="Mind Blown" />
+</div>
+
+### 1. High-Level Process & IPC Topology
+
+Instead of cold-starting Python + PyQt5 every time you press a hotkey (~300–500 ms lag), ClipFloat splits into a **warm background daemon** and an **ultra-thin compiled C socket trigger (`< 1 ms`)**:
+
+```mermaid
+flowchart LR
+    subgraph UserInput["Global Hotkeys (GNOME gsettings / WM)"]
+        HK1["Super + V (Toggle Popup)"]
+        HK2["Super + Alt + V (Instant Dump)"]
+    end
+
+    subgraph FastTrigger["C Binary (~16 KB, sub-1ms)"]
+        TRIG["clipfloat-trigger (AF_UNIX client)"]
+    end
+
+    subgraph Daemon["ClipFloat Background Daemon (PyQt5 + X11)"]
+        IPC["QLocalServer (Unix Socket 0600)"]
+        CORE["ClipFloatDaemon Controller"]
+        WATCH["QClipboard XFixes + 900ms Owner Watchdog"]
+        X11["X11Bridge (ctypes: libX11 + libXtst)"]
+        MEDIA["MediaLoader (8-Thread Pool)"]
+        POPUP["ClipFloatPopup (Windows 11 Fluent UI)"]
+        TOAST["CursorToast (Non-Focus-Stealing Pill)"]
+    end
+
+    subgraph Storage["User-Space Persistence (~/.local/share/clipfloat)"]
+        DB["SQLite3 WAL (history.db)"]
+        BLOBS["Image Blobs (blobs/*.png)"]
+        CFG["Atomic JSON (config.json)"]
+        CACHE["Disk Caches (emoji_cache + 30MB LRU gif_cache)"]
+    end
+
+    HK1 -->|"exec toggle"| TRIG
+    HK2 -->|"exec quick-dump"| TRIG
+    TRIG -->|"Unix Socket IPC"| IPC
+    IPC --> CORE
+    WATCH --> CORE
+    CORE <--> X11
+    CORE <--> DB
+    DB --- BLOBS
+    CORE <--> CFG
+    CORE --> POPUP
+    CORE --> TOAST
+    POPUP <--> MEDIA
+    MEDIA <--> CACHE
+```
+
+---
+
+### 2. Clipboard Capture, Privacy Shield & X11 Persistence Pipeline
+
+Every clipboard change flows through a debounced, privacy-aware pipeline that avoids Chromium/Electron double-fires, protects password managers, survives source-app exits, and strictly enforces your custom limits and home-directory quota:
+
+```mermaid
+flowchart TD
+    EV["X11 Selection Changed (QClipboard.dataChanged)"] --> SUP{"Self-Paste Window Active?"}
+    SUP -->|"Yes (_ignore_until / hash match)"| DROP1["Ignore (Prevent Self-Loop)"]
+    SUP -->|"No"| DEB["65 ms Single-Shot Debounce Timer"]
+    DEB --> PAUSE{"Capture Paused?"}
+    PAUSE -->|"Yes"| DROP2["Skip"]
+    PAUSE -->|"No"| SRC["Resolve Owner WM_CLASS via XGetSelectionOwner + XQueryTree + /proc/pid/comm"]
+    SRC --> PRIV{"Password MIME Hint or Ignored App?"}
+    PRIV -->|"Yes (KeePassXC / Secret)"| DROP3["Drop Immediately (Never Logged)"]
+    PRIV -->|"No"| EMPTY{"Clipboard Empty (Source App Closed)?"}
+    EMPTY -->|"Yes + Persistence ON"| REASSERT["Re-Assert Latest Cached Item to X11 Clipboard"]
+    EMPTY -->|"No"| KIND{"Inspect MIME Payload"}
+    KIND -->|"Image (no text)"| IMG["Encode PNG + SHA-256 + Write blobs/hash.png"]
+    KIND -->|"File URIs"| FILE["Store as type='file'"]
+    KIND -->|"Text"| CLS["Classifier: color / url / file / code / text"]
+    IMG --> DEDUP["Deduplicate by SHA-256 (Bump updated_at to Top)"]
+    FILE --> DEDUP
+    CLS --> DEDUP
+    DEDUP --> SQL["Commit to SQLite3 (WAL Mode)"]
+    SQL --> PRUNE["Enforce max_history (Protect Pinned) + max_image_cache_mb + Unlink Evicted Blobs"]
+    PRUNE --> UI["Refresh Popup Live if Open"]
+```
+
+---
+
+### 3. Low-Level Auto-Paste & Global Instant Dump Choreography
+
+This exact X11 event sequence is why pressing **`Win + Alt + V`** inside **Discord** or **Terminator** pastes everything seamlessly without stealing focus or getting tripped up by held modifier keys or AZERTY/QWERTY keyboard layouts:
+
+```mermaid
+sequenceDiagram
+    participant User as User (in Discord or Terminator)
+    participant WM as GNOME / X11 Server
+    participant Trig as clipfloat-trigger (C, sub-1ms)
+    participant Daemon as ClipFloatDaemon
+    participant X11 as X11Bridge (libX11 + libXtst)
+
+    User->>WM: Press Super + Alt + V
+    WM->>Trig: Spawn clipfloat-trigger quick-dump
+    Trig->>Daemon: Send "quick-dump" over /run/user/UID/clipfloat.sock
+    Daemon-->>Trig: Reply "OK" (trigger exits in under 1 ms)
+
+    Daemon->>X11: XGetWindowProperty(_NET_ACTIVE_WINDOW)
+    X11-->>Daemon: prev_win_id + WM_CLASS (e.g. "terminator" or "discord")
+    Daemon->>Daemon: Merge text items (dump_order + dump_separator)
+    Daemon->>Daemon: Set _ignore_until = now + 0.85s + SHA-256 guard
+    Daemon->>WM: QClipboard.setText(merged_dump)
+    Daemon->>X11: XSendEvent(_NET_ACTIVE_WINDOW ClientMessage -> prev_win_id)
+    Daemon->>User: Show non-focus-stealing CursorToast ("Dumped N items")
+
+    Note over Daemon,X11: Wait ~120 ms for focus handoff & fingers lifting off Super+Alt
+
+    Daemon->>X11: send_paste_shortcut(is_terminal)
+    X11->>WM: XQueryKeymap() -> release any still-held Super/Alt/Ctrl/Shift
+    X11->>WM: XKeysymToKeycode(XK_v) (layout-agnostic QWERTY/AZERTY)
+    alt Active window is a Terminal (Terminator, Kitty, GNOME Terminal...)
+        X11->>WM: XTestFakeKeyEvent: Control_L + Shift_L + v
+    else Regular GUI App (Discord, Browser, VS Code, JetBrains...)
+        X11->>WM: XTestFakeKeyEvent: Control_L + v
+    end
+    WM->>User: Merged history pasted directly into cursor!
+```
+
+---
+
+### 4. Data Model & Persistence Schema
+
+All user data lives cleanly inside `${XDG_DATA_HOME:-~/.local/share}/clipfloat/`:
+
+```mermaid
+erDiagram
+    ITEMS {
+        int id PK
+        string content_hash
+        string item_type "text | code | url | color | file | image"
+        text text_content
+        string preview_text
+        string blob_path "Relative filename in blobs/"
+        string mime_type
+        int size_bytes
+        int image_width
+        int image_height
+        string source_app "WM_CLASS or /proc/pid/comm"
+        int pinned "0 or 1 (indexed)"
+        real created_at
+        real updated_at "Indexed DESC"
+        int use_count
+    }
+
+    BLOB_FILES {
+        string filename PK "blobs/{sha256[:24]}.png"
+        int bytes
+    }
+
+    CONFIG_JSON {
+        int max_history "Default 50 (0 = Unlimited)"
+        bool protect_pinned
+        float max_item_size_mb
+        float max_image_cache_mb
+        string hotkey "Default <Super>v"
+        string dump_hotkey "Default <Super><Alt>v"
+        string dump_separator
+        string dump_order
+        string gif_provider "klipy | giphy"
+        list ignored_apps
+        list terminal_apps
+        list favorite_gifs
+    }
+
+    MEDIA_CACHE {
+        string emoji_cache "emoji_cache/{twemoji_cp}.png"
+        string gif_cache "gif_cache/{sha256[:24]}.gif (30MB LRU)"
+    }
+
+    ITEMS ||--o| BLOB_FILES : "references when item_type = image"
+```
+
+---
+
+### 5. Codebase & Module Dependency Map
+
+Every single file in the project and how they connect:
+
+```mermaid
+flowchart TD
+    TRIG["src/trigger/clipfloat_trigger.c"] -.->|"AF_UNIX IPC"| DAEMON["daemon.py"]
+    MAIN["main.py (CLI Entrypoint)"] --> DAEMON
+    MAIN --> HOTKEY["hotkey_manager.py (gsettings + autostart)"]
+    MAIN --> CFG["config.py"]
+
+    DAEMON --> POPUP["ui_popup.py (Fluent Popup + Shortcuts)"]
+    DAEMON --> STORE["storage.py (SQLite WAL + Blobs)"]
+    DAEMON --> X11["x11_bridge.py (ctypes libX11 + libXtst)"]
+    DAEMON --> MEDIA["media_loader.py (Async Twemoji + GIF API)"]
+    DAEMON --> HOTKEY
+    DAEMON --> CFG
+
+    POPUP --> CARDS["ui_cards.py (Rich Item Cards)"]
+    POPUP --> DRAWERS["ui_drawers.py (Dump / Settings / Edit / Image)"]
+    POPUP --> TABS["ui_tabs.py (Emoji / GIF / Kaomoji / Symbols)"]
+    POPUP --> STYLES["styles.py (Fluent Dark QSS + ToggleSwitch)"]
+    POPUP --> ICONS["icons.py (2x DPI Vector SVG Renderer)"]
+
+    STORE --> CLS["classifier.py (Code / Color / URL / File / Dump)"]
+    CARDS --> CLS
+    CARDS --> ICONS
+    DRAWERS --> ICONS
+    DRAWERS --> HOTKEY
+    TABS --> DATA["expressions_data.py (196 Emojis + Kaomojis + Symbols + GIFs)"]
+    TABS --> MEDIA
+    TABS --> ICONS
+```
+
+---
+
+## Low-Level Engineering Deep Dive
+
+<img src="https://media.giphy.com/media/a5viI92PAF89q/200w.gif" width="135" align="right" alt="Thinking" />
+
+Here are the subtle Linux / X11 / Qt5 problems ClipFloat solves under the hood:
+
+1. **Sub-millisecond Hotkey Latency (`clipfloat_trigger.c`):**
+   Launching Python + importing PyQt5 on every `Super+V` press takes ~350 ms. Instead, the daemon stays warm in memory listening on `/run/user/$UID/clipfloat.sock` (`chmod 0600`), and GNOME invokes a tiny `~16 KB` C binary that connects, writes `"toggle\n"` or `"quick-dump\n"`, and exits in **`< 1 ms`**. If the daemon was ever killed, the C trigger automatically `fork()`/`setsid()`/`execl()`s the daemon on demand.
+2. **Walking the X11 Window Tree for True Source App Identity (`x11_bridge.py`):**
+   On X11, the `CLIPBOARD` selection owner (`XGetSelectionOwner`) is often an invisible unmapped child helper window with no `WM_CLASS`. ClipFloat walks up up to 8 ancestors via `XQueryTree`, checking both `WM_CLASS` and `_NET_WM_PID` → `/proc/<pid>/comm`. That's how it reliably catches **KeePassXC** (privacy shield) and **Terminator / Kitty / GNOME Terminal** (terminal-aware `Ctrl+Shift+V`).
+3. **64-bit LP64 Xlib Struct Safety & Error Immunity (`x11_bridge.py`):**
+   - On 64-bit Linux, `XGetWindowProperty` with `format == 32` returns arrays of `unsigned long` (**8 bytes** per item, not 4!). `x11_bridge.py` accounts for `ctypes.sizeof(c_ulong)` explicitly and always calls `XFree`.
+   - `XClientMessageEvent` is padded to the full 192-byte `XEvent` union size before `XSendEvent`.
+   - Installs an `XSetErrorHandler` callback so transient `BadWindow` errors (if the previous window closed milliseconds before focus restore) never crash the daemon.
+4. **Layout-Agnostic Synthetic Paste (`AZERTY` / `QWERTY` / Held Modifiers):**
+   When you trigger `Win + Alt + V`, your fingers may still be releasing `Super` or `Alt` 50 ms later. Before synthesizing paste, `X11Bridge` reads the live hardware key state via `XQueryKeymap` (32-byte bitmask), explicitly releases only modifiers whose bits are currently down, resolves `XK_v` (`0x0076`) via `XKeysymToKeycode` for your active X11 layout, and emits clean `XTestFakeKeyEvent` keystrokes.
+5. **Bypassing GNOME Mutter Focus-Stealing & Placement Overrides (`ui_popup.py`):**
+   - Uses `Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool` (not `Qt.Popup`, which breaks dragging and file dialogs!) with a 220 ms activation grace window so Mutter's async focus handoff never immediately auto-dismisses the popup.
+   - Asserts `move(x, y)` both before and after `show()` plus EWMH `_NET_ACTIVE_WINDOW` so the popup lands pixel-accurately at your mouse cursor across multi-monitor layouts.
+6. **Zero-Tofu Icons & Full-Color Emojis Without System Emoji Fonts (`icons.py` + `media_loader.py`):**
+   - Every UI icon is rendered from inline 24×24 monoline SVGs via `QSvgRenderer` onto a **2x DPR `QPixmap`** for razor-sharp edges at any scale.
+   - Because Qt5 + FreeType on minimal Linux images often lack color emoji fonts, the Emoji tab fetches **72×72 Twemoji PNGs** asynchronously in an 8-worker thread pool and caches them in `~/.local/share/clipfloat/emoji_cache/`, while inserting real Unicode characters on click.
+   - Every Kaomoji & Symbol glyph was audited against `fc-list : charset` to ensure **0 missing glyphs**.
+7. **`pyenv` / Virtualenv Isolation in `install.sh`:**
+   On developer machines with `pyenv` in `$PATH`, `python3` may point to a shim lacking system `PyQt5`. `install.sh` probes `/usr/bin/python3` first and pins the exact working interpreter inside `~/.local/bin/clipfloat`.
+
+---
+
+## Libraries & Tech Stack Explained
+
+**Zero `pip install` required** on standard Ubuntu / Debian / Fedora / Arch desktops with Qt5:
+
+| Layer | Library / Tool | Why We Used It |
+| :--- | :--- | :--- |
+| **GUI Framework** | `PyQt5` (`QtWidgets`, `QtGui`, `QtCore`) | Frameless `WA_TranslucentBackground` custom `QPainter` Fluent surfaces, `QPropertyAnimation` fade-ins, `QMovie` animated GIF playback, smooth `QScrollArea` & QSS styling. |
+| **Vector Icons** | `PyQt5.QtSvg` (`QSvgRenderer`) | Renders inline monoline Fluent SVGs at 2x DPI with dynamic theme tinting — zero font dependency. |
+| **IPC Server** | `PyQt5.QtNetwork` (`QLocalServer`) | Event-driven Unix domain socket integrated directly into Qt's event loop — zero polling threads. |
+| **Instant Trigger** | POSIX C (`sys/socket.h`, `sys/un.h`) + `gcc` | `< 1 ms` hotkey wakeup binary; zero Python startup overhead on keypress. |
+| **X11 Native Bridge** | `ctypes` → `libX11.so.6` + `libXtst.so.6` | Direct native calls for cursor position, active window, selection owner, EWMH focus restore, keymap inspection, and XTest paste — no `xdotool`, `python-xlib`, or `pynput` needed. |
+| **Database** | Python stdlib `sqlite3` (WAL mode) | ACID persistence for history & pinned items, fast `LIKE` search, indexed ordering (`pinned DESC, updated_at DESC`). |
+| **Media & GIF Client** | Python stdlib `urllib.request` + `concurrent.futures` | Background Twemoji PNG & KLIPY v2 / GIPHY API fetching with zero `requests` dependency and a 30 MB LRU disk cache. |
+| **Desktop Integration** | `gsettings` + XDG `.desktop` | Unlocks `Super+V` (preserving GNOME's `Super+M` notifications) and binds `Super+Alt+V` cleanly in user space + login autostart. |
+
+---
+
+## Repository Structure
+
+```text
+ClipFloat/
+├── install.sh                    # Standalone clone-anywhere user-space installer (no sudo)
+├── uninstall.sh                  # Clean uninstaller (--purge removes data/config)
+├── README.md                     # You are here!
+├── LICENSE                       # MIT License
+├── docs/
+│   └── screenshots/              # Rendered UI screenshots for documentation
+├── scripts/
+│   └── warm_cache.py             # Parallel pre-warmer for Twemoji PNGs & starter GIFs
+├── src/
+│   ├── trigger/
+│   │   └── clipfloat_trigger.c   # < 1 ms C Unix-socket hotkey trigger
+│   └── clipfloat/
+│       ├── __init__.py           # App metadata & version
+│       ├── main.py               # CLI flags (--daemon, --start, --toggle, --quick-dump...)
+│       ├── daemon.py             # Background daemon, XFixes watcher, IPC, CursorToast
+│       ├── x11_bridge.py         # ctypes libX11 + libXtst engine & multi-monitor clamping
+│       ├── hotkey_manager.py     # GNOME gsettings dual-hotkey & XDG autostart helpers
+│       ├── config.py             # Dataclass config, atomic JSON save, XDG paths
+│       ├── storage.py            # SQLite3 WAL store, limit/quota pruner, TXT/MD/JSON export
+│       ├── classifier.py         # Code / Color / URL / File / Text classifier & Dump joiner
+│       ├── expressions_data.py   # 196 Emojis, Kaomojis, Symbols & Starter Reaction GIFs
+│       ├── media_loader.py       # Async ThreadPool Twemoji + KLIPY/GIPHY client + LRU cache
+│       ├── icons.py              # Inline 2x DPI Fluent vector SVG icon library
+│       ├── styles.py             # Windows 11 Fluent Dark QSS + animated ToggleSwitch
+│       ├── ui_popup.py           # Main floating popup, master tabs, keyboard controller
+│       ├── ui_cards.py           # Rich cards (thumbnails, color swatches, badges, hover bar)
+│       ├── ui_drawers.py         # Inline Dump All, Settings, Edit & Image Lightbox drawers
+│       └── ui_tabs.py            # Emoji, GIF, Kaomoji & Symbols master tab views
+└── tests/
+    └── test_clipfloat.py         # 15 automated unit, IPC, SVG & offscreen Qt5 UI tests
+```
+
+---
+
+## Keyboard Shortcuts & Controls
+
+| Shortcut | Scope | Action |
+| :--- | :--- | :--- |
+| **`Super + V`** | Global (anywhere) | Open / dismiss ClipFloat at your mouse cursor |
+| **`Super + Alt + V`** | Global (anywhere) | **Instant Dump Everything** into active app (no popup!) |
+| `Ctrl + 1` – `Ctrl + 5` | Inside popup | Switch Master Tabs (`Clipboard`, `Emoji`, `GIF`, `Kaomoji`, `Symbols`) |
+| `↑` / `↓` | Clipboard tab | Move card selection |
+| `Enter` / Left-Click | Clipboard tab | Paste item into previous window (terminal-aware) |
+| `1` – `9` | Clipboard tab *(empty search)* | Instant-paste top 9 items |
+| `Shift + Enter` / `Shift + Click` | Clipboard tab | Copy only (no auto-paste) |
+| `Ctrl + Click` / `Ctrl + Space` | Clipboard tab | Multi-select cards for batch Dump / Pin / Delete |
+| `Ctrl + P` | Clipboard tab | Pin / unpin selected item |
+| `Ctrl + D` | Inside popup | Open **Dump Everything** drawer |
+| `Ctrl + Shift + D` | Inside popup | Quick-dump immediately using last settings |
+| `Ctrl + ,` | Inside popup | Open **Settings** drawer |
+| `Delete` | Clipboard tab | Remove selected item |
+| `Type anything` | Any master tab | Instant live search across active tab |
+| `Esc` | Inside popup | Close drawer → clear search → clear selection → dismiss |
+
+---
+
+## CLI Reference
+
+```bash
+clipfloat --status                     # Show live PID, total/unpinned/pinned counts & limit
+clipfloat --start                      # Launch background daemon cleanly detached
+clipfloat --stop                       # Gracefully stop background daemon
+clipfloat --toggle                     # Toggle floating popup at current mouse cursor
+clipfloat --dump                       # Open popup directly on the Dump Everything drawer
+clipfloat --quick-dump                 # Instantly dump & paste everything into active window
+clipfloat --setup-hotkey "<Super>v"    # Rebind GNOME popup hotkey
+clipfloat --setup-dump-hotkey "<Super><Alt>v"  # Rebind GNOME global instant-dump hotkey
+clipfloat --setup-autostart            # Re-write ~/.config/autostart/clipfloat.desktop
+```
+
+---
+
+## Configuration Reference (`config.json`)
+
+Stored at `~/.local/share/clipfloat/config.json` (most options are editable live inside **Settings `⚙`**):
+
+```json
+{
+  "max_history": 50,
+  "protect_pinned": true,
+  "max_item_size_mb": 5.0,
+  "max_image_cache_mb": 50.0,
+  "clear_unpinned_on_boot": false,
+  "deduplicate": true,
+  "auto_paste": true,
+  "paste_delay_ms": 90,
+  "window_opacity": 0.99,
+  "window_width": 412,
+  "window_height": 570,
+  "hotkey": "<Super>v",
+  "dump_hotkey": "<Super><Alt>v",
+  "dump_separator": "\n",
+  "dump_order": "oldest_first",
+  "dump_scope": "all",
+  "enable_x11_persistence": true,
+  "gif_provider": "klipy",
+  "gif_api_key": "",
+  "gif_paste_mode": "url",
+  "ignored_apps": ["keepassxc", "1password", "bitwarden", "enpass", "pass", "gnome-keyring"],
+  "terminal_apps": ["terminator", "gnome-terminal", "kitty", "alacritty", "wezterm", "konsole", "tilix", "xterm"]
+}
+```
+
+---
+
+## Running Tests & Development
+
+```bash
+# Editable dev install (edits to src/ take effect on daemon restart)
+./install.sh --dev
+
+# Run all 15 automated unit, SVG, C-trigger IPC & offscreen PyQt5 UI tests
+QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
+```
+
+---
+
+## Troubleshooting & Uninstall
+
+- **Popup didn't open on `Super+V`?** Run `clipfloat --status` to confirm the daemon is running, or `clipfloat --start`. You can also check logs at `~/.local/share/clipfloat/daemon.log`.
+- **Want unlimited GIF search?** Grab a free API key from [KLIPY](https://klipy.com) (Tenor drop-in replacement) or [GIPHY Developers](https://developers.giphy.com) and paste it in **Settings → GIF Live Search**.
+- **Auto-paste feels too fast/slow for a heavy Electron app?** Increase `paste_delay_ms` (e.g., `120`–`150`) in `~/.local/share/clipfloat/config.json`.
+- **Uninstall cleanly:**
+  ```bash
+  ./uninstall.sh          # Removes binaries, app files, hotkeys & autostart (keeps history)
+  ./uninstall.sh --purge  # Also deletes ~/.local/share/clipfloat/
+  ```
+
+---
+
+<div align="center">
+
+<img src="https://media.giphy.com/media/l3q2XhfQ8oCkm1Ts4/200w.gif" width="150" alt="Slow Clap" />
+
+**Built for Linux X11 power users who refuse to settle for a broken clipboard.**
+
+MIT License · [github.com/ysorazx/ClipFloat](https://github.com/ysorazx/ClipFloat)
+
+</div>

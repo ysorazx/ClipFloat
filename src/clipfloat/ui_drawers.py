@@ -1,0 +1,863 @@
+"""Inline Fluent drawers inside ClipFloat: Dump All, Settings, Edit, and Image Preview."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable, List, Optional
+
+from PyQt5.QtCore import QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QPixmap
+from PyQt5.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .classifier import format_dump_text, format_size
+from .config import (
+    ClipFloatConfig,
+    decode_escape_separator,
+    encode_escape_separator,
+    format_hotkey_label,
+)
+from .hotkey_manager import AVAILABLE_DUMP_HOTKEYS, AVAILABLE_HOTKEYS
+from .icons import svg_icon
+from .storage import ClipboardItem
+from .styles import ACCENT_TEXT, ToggleSwitch
+
+
+def _drawer_header(title: str, on_back: Callable[[], None]) -> QHBoxLayout:
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 4)
+    row.setSpacing(8)
+    back = QPushButton("Back")
+    back.setObjectName("SecondaryBtn")
+    back.setIcon(svg_icon("back", "#E5E5E5", 13))
+    back.setIconSize(QSize(13, 13))
+    back.setCursor(Qt.PointingHandCursor)
+    back.setFixedHeight(28)
+    back.clicked.connect(on_back)
+    row.addWidget(back)
+
+    lbl = QLabel(title)
+    lbl.setStyleSheet("font-size: 14px; font-weight: 700; color: #F5F5F5;")
+    row.addWidget(lbl)
+    row.addStretch(1)
+    return row
+
+
+class DumpDrawer(QFrame):
+    """Inline 'Dump Everything at Once' drawer with live preview & flexible options."""
+
+    back_requested = pyqtSignal()
+    paste_all_requested = pyqtSignal(str, int)
+    copy_all_requested = pyqtSignal(str, int)
+    export_requested = pyqtSignal(str, str, str)
+    prefs_changed = pyqtSignal(str, str, str)
+
+    SEP_PRESETS = [
+        ("Newline", "\n"),
+        ("Blank Line", "\n\n"),
+        ("Space", " "),
+        ("Comma", ", "),
+    ]
+
+    def __init__(self, config: ClipFloatConfig, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.config = config
+        self._scope = config.dump_scope
+        self._order = config.dump_order
+        self._separator = config.dump_separator
+        self._items_provider: Optional[Callable[[str], List[ClipboardItem]]] = None
+        self._selected_count = 0
+        self._current_text = ""
+        self._current_count = 0
+
+        self._scope_btns: dict[str, QPushButton] = {}
+        self._order_btns: dict[str, QPushButton] = {}
+        self._sep_btns: dict[str, QPushButton] = {}
+
+        self._build_ui()
+
+    def set_items_provider(self, fn: Callable[[str], List[ClipboardItem]]) -> None:
+        self._items_provider = fn
+
+    def _build_ui(self) -> None:
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(9)
+
+        lay.addLayout(_drawer_header("Dump Everything at Once", self.back_requested.emit))
+
+        self._hotkey_tip = QLabel("")
+        self._hotkey_tip.setObjectName("MetaLabel")
+        self._hotkey_tip.setWordWrap(True)
+        lay.addWidget(self._hotkey_tip)
+
+        # Scope
+        scope_lbl = QLabel("WHAT TO DUMP")
+        scope_lbl.setObjectName("SectionTitle")
+        lay.addWidget(scope_lbl)
+
+        scope_row = QHBoxLayout()
+        scope_row.setSpacing(6)
+        for key, label in (
+            ("all", "All"),
+            ("filtered", "Filtered"),
+            ("pinned", "Pinned"),
+            ("selected", "Selected"),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("ChipBtn")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _c, k=key: self._set_scope(k))
+            self._scope_btns[key] = btn
+            scope_row.addWidget(btn)
+        scope_row.addStretch(1)
+        lay.addLayout(scope_row)
+
+        # Order
+        order_lbl = QLabel("ORDER")
+        order_lbl.setObjectName("SectionTitle")
+        lay.addWidget(order_lbl)
+
+        order_row = QHBoxLayout()
+        order_row.setSpacing(6)
+        for key, label in (
+            ("oldest_first", "Oldest → Newest"),
+            ("newest_first", "Newest → Oldest"),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("ChipBtn")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _c, k=key: self._set_order(k))
+            self._order_btns[key] = btn
+            order_row.addWidget(btn)
+        order_row.addStretch(1)
+        lay.addLayout(order_row)
+
+        # Separator
+        sep_lbl = QLabel("SEPARATOR")
+        sep_lbl.setObjectName("SectionTitle")
+        lay.addWidget(sep_lbl)
+
+        sep_row = QHBoxLayout()
+        sep_row.setSpacing(5)
+        for label, sep_val in self.SEP_PRESETS:
+            btn = QPushButton(label)
+            btn.setObjectName("ChipBtn")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _c, s=sep_val: self._set_preset_sep(s))
+            self._sep_btns[sep_val] = btn
+            sep_row.addWidget(btn)
+        sep_row.addStretch(1)
+        lay.addLayout(sep_row)
+
+        custom_row = QHBoxLayout()
+        custom_row.setSpacing(8)
+        c_lbl = QLabel("Custom:")
+        c_lbl.setObjectName("MetaLabel")
+        custom_row.addWidget(c_lbl)
+        self._custom_sep = QLineEdit(encode_escape_separator(self._separator))
+        self._custom_sep.setObjectName("DrawerInput")
+        self._custom_sep.setPlaceholderText(r"e.g. \n  or  \t  or   --- ")
+        self._custom_sep.textEdited.connect(self._on_custom_sep_edited)
+        custom_row.addWidget(self._custom_sep, 1)
+        lay.addLayout(custom_row)
+
+        # Preview
+        prev_hdr = QHBoxLayout()
+        p_lbl = QLabel("LIVE PREVIEW")
+        p_lbl.setObjectName("SectionTitle")
+        prev_hdr.addWidget(p_lbl)
+        prev_hdr.addStretch(1)
+        self._stats_lbl = QLabel("0 items")
+        self._stats_lbl.setObjectName("MetaLabel")
+        prev_hdr.addWidget(self._stats_lbl)
+        lay.addLayout(prev_hdr)
+
+        self._preview = QPlainTextEdit()
+        self._preview.setObjectName("DumpPreview")
+        self._preview.setReadOnly(True)
+        self._preview.setMinimumHeight(125)
+        lay.addWidget(self._preview, 1)
+
+        self._img_note = QLabel("")
+        self._img_note.setObjectName("MetaLabel")
+        self._img_note.setVisible(False)
+        lay.addWidget(self._img_note)
+
+        # Action buttons with crisp SVG icons
+        act_row = QHBoxLayout()
+        act_row.setSpacing(6)
+        self._paste_btn = QPushButton("Paste All")
+        self._paste_btn.setObjectName("PrimaryBtn")
+        self._paste_btn.setIcon(svg_icon("bolt", ACCENT_TEXT, 13))
+        self._paste_btn.setIconSize(QSize(13, 13))
+        self._paste_btn.setCursor(Qt.PointingHandCursor)
+        self._paste_btn.clicked.connect(self.trigger_paste_all)
+        act_row.addWidget(self._paste_btn, 2)
+
+        self._copy_btn = QPushButton("Copy")
+        self._copy_btn.setObjectName("SecondaryBtn")
+        self._copy_btn.setIcon(svg_icon("copy", "#E5E5E5", 13))
+        self._copy_btn.setIconSize(QSize(13, 13))
+        self._copy_btn.setCursor(Qt.PointingHandCursor)
+        self._copy_btn.clicked.connect(self.trigger_copy_all)
+        act_row.addWidget(self._copy_btn, 1)
+
+        self._export_btn = QPushButton("Export")
+        self._export_btn.setObjectName("SecondaryBtn")
+        self._export_btn.setIcon(svg_icon("download", "#E5E5E5", 13))
+        self._export_btn.setIconSize(QSize(13, 13))
+        self._export_btn.setCursor(Qt.PointingHandCursor)
+        self._export_btn.clicked.connect(
+            lambda: self.export_requested.emit(self._scope, self._separator, self._order)
+        )
+        act_row.addWidget(self._export_btn, 1)
+        lay.addLayout(act_row)
+
+    def refresh(self, selected_count: int = 0, force_scope: Optional[str] = None) -> None:
+        self._selected_count = selected_count
+        if force_scope:
+            self._scope = force_scope
+        elif self._scope == "selected" and selected_count == 0:
+            self._scope = "all"
+
+        hk_lbl = format_hotkey_label(self.config.dump_hotkey)
+        self._hotkey_tip.setText(
+            f"Tip: Press {hk_lbl} in any app (Discord, terminal, browser) to paste this instantly without opening ClipFloat."
+        )
+
+        self._scope_btns["selected"].setText(
+            f"Selected ({selected_count})" if selected_count else "Selected"
+        )
+        self._scope_btns["selected"].setEnabled(selected_count > 0)
+
+        self._sync_chip_states()
+        self._recompute_preview()
+
+    def _sync_chip_states(self) -> None:
+        for k, btn in self._scope_btns.items():
+            btn.setProperty("active", "true" if k == self._scope else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        for k, btn in self._order_btns.items():
+            btn.setProperty("active", "true" if k == self._order else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        for sep_val, btn in self._sep_btns.items():
+            btn.setProperty("active", "true" if sep_val == self._separator else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _set_scope(self, scope: str) -> None:
+        self._scope = scope
+        self._sync_chip_states()
+        self._recompute_preview()
+        self.prefs_changed.emit(self._scope, self._separator, self._order)
+
+    def _set_order(self, order: str) -> None:
+        self._order = order
+        self._sync_chip_states()
+        self._recompute_preview()
+        self.prefs_changed.emit(self._scope, self._separator, self._order)
+
+    def _set_preset_sep(self, sep_val: str) -> None:
+        self._separator = sep_val
+        self._custom_sep.blockSignals(True)
+        self._custom_sep.setText(encode_escape_separator(sep_val))
+        self._custom_sep.blockSignals(False)
+        self._sync_chip_states()
+        self._recompute_preview()
+        self.prefs_changed.emit(self._scope, self._separator, self._order)
+
+    def _on_custom_sep_edited(self, raw: str) -> None:
+        self._separator = decode_escape_separator(raw)
+        self._sync_chip_states()
+        self._recompute_preview()
+        self.prefs_changed.emit(self._scope, self._separator, self._order)
+
+    def _recompute_preview(self) -> None:
+        items = self._items_provider(self._scope) if self._items_provider else []
+        joined, text_count = format_dump_text(
+            items, separator=self._separator, order=self._order
+        )
+        img_count = sum(1 for it in items if it.item_type == "image")
+
+        self._current_text = joined
+        self._current_count = text_count
+
+        if text_count == 0:
+            self._preview.setPlainText("(No text items in this scope)")
+        else:
+            snippet = joined[:4000] + ("\n… (preview truncated)" if len(joined) > 4000 else "")
+            self._preview.setPlainText(snippet)
+
+        self._stats_lbl.setText(f"{text_count} text items · {len(joined):,} chars")
+        if img_count > 0:
+            self._img_note.setText(
+                f"Note: {img_count} image(s) skipped for text paste — use Export to save images too."
+            )
+            self._img_note.setVisible(True)
+        else:
+            self._img_note.setVisible(False)
+
+        has_text = text_count > 0
+        self._paste_btn.setEnabled(has_text)
+        self._copy_btn.setEnabled(has_text)
+        self._export_btn.setEnabled(len(items) > 0)
+
+    def trigger_paste_all(self) -> None:
+        if self._current_count > 0:
+            self.paste_all_requested.emit(self._current_text, self._current_count)
+
+    def trigger_copy_all(self) -> None:
+        if self._current_count > 0:
+            self.copy_all_requested.emit(self._current_text, self._current_count)
+
+
+class SettingsDrawer(QFrame):
+    """Inline Fluent settings drawer for limits, hotkeys, GIF API, quota, behavior & privacy."""
+
+    back_requested = pyqtSignal()
+    config_updated = pyqtSignal()
+    opacity_preview = pyqtSignal(float)
+    hotkey_apply_requested = pyqtSignal(str)
+    dump_hotkey_apply_requested = pyqtSignal(str)
+    clear_unpinned_requested = pyqtSignal()
+    clear_all_requested = pyqtSignal()
+
+    def __init__(self, config: ClipFloatConfig, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.config = config
+        self._confirm_clear_all = False
+        self._preset_btns: dict[int, QPushButton] = {}
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(2, 2, 2, 2)
+        outer.setSpacing(8)
+        outer.addLayout(_drawer_header("Settings", self.back_requested.emit))
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        container = QWidget()
+        lay = QVBoxLayout(container)
+        lay.setContentsMargins(0, 0, 4, 8)
+        lay.setSpacing(10)
+
+        # ── 1. History Limit ──────────────────────────────────────
+        sec_limit = self._make_section("HISTORY LIMIT")
+        sl = sec_limit.layout()
+
+        self._usage_lbl = QLabel("")
+        self._usage_lbl.setObjectName("MetaLabel")
+        sl.addWidget(self._usage_lbl)
+
+        limit_row = QHBoxLayout()
+        limit_row.setSpacing(8)
+        self._limit_slider = QSlider(Qt.Horizontal)
+        self._limit_slider.setRange(5, 500)
+        self._limit_slider.valueChanged.connect(self._on_limit_slider_changed)
+        limit_row.addWidget(self._limit_slider, 1)
+
+        self._limit_spin = QSpinBox()
+        self._limit_spin.setRange(5, 10000)
+        self._limit_spin.setFixedWidth(78)
+        self._limit_spin.valueChanged.connect(self._on_limit_spin_changed)
+        limit_row.addWidget(self._limit_spin)
+        sl.addLayout(limit_row)
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(5)
+        for val, text in ((25, "25"), (50, "50"), (100, "100"), (250, "250"), (0, "∞ Unlimited")):
+            btn = QPushButton(text)
+            btn.setObjectName("ChipBtn")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _c, v=val: self._apply_limit_preset(v))
+            self._preset_btns[val] = btn
+            preset_row.addWidget(btn)
+        preset_row.addStretch(1)
+        sl.addLayout(preset_row)
+
+        self._protect_pinned = ToggleSwitch(self.config.protect_pinned)
+        self._protect_pinned.toggled.connect(self._on_toggle_changed)
+        sl.addLayout(self._toggle_row("Protect pinned items from limit", self._protect_pinned))
+        lay.addWidget(sec_limit)
+
+        # ── 2. Global Hotkeys (Popup + Instant Dump Anywhere) ─────
+        sec_hk = self._make_section("GLOBAL HOTKEYS (WORK ANYWHERE)")
+        hl = sec_hk.layout()
+
+        lbl_pop = QLabel("Open ClipFloat popup:")
+        lbl_pop.setObjectName("MetaLabel")
+        hl.addWidget(lbl_pop)
+        hk_row = QHBoxLayout()
+        hk_row.setSpacing(6)
+        self._hotkey_combo = QComboBox()
+        self._hotkey_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._hotkey_combo.setMinimumContentsLength(12)
+        for binding, label in AVAILABLE_HOTKEYS:
+            self._hotkey_combo.addItem(label, binding)
+        hk_row.addWidget(self._hotkey_combo, 1)
+        apply_hk = QPushButton("Apply")
+        apply_hk.setObjectName("SecondaryBtn")
+        apply_hk.setCursor(Qt.PointingHandCursor)
+        apply_hk.clicked.connect(self._on_apply_hotkey)
+        hk_row.addWidget(apply_hk)
+        hl.addLayout(hk_row)
+
+        lbl_dump = QLabel("Instant Dump Everything (no popup — works in Discord, etc.):")
+        lbl_dump.setObjectName("MetaLabel")
+        lbl_dump.setWordWrap(True)
+        hl.addWidget(lbl_dump)
+        dhk_row = QHBoxLayout()
+        dhk_row.setSpacing(6)
+        self._dump_hk_combo = QComboBox()
+        self._dump_hk_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._dump_hk_combo.setMinimumContentsLength(12)
+        for binding, label in AVAILABLE_DUMP_HOTKEYS:
+            self._dump_hk_combo.addItem(label, binding)
+        dhk_row.addWidget(self._dump_hk_combo, 1)
+        apply_dhk = QPushButton("Apply")
+        apply_dhk.setObjectName("SecondaryBtn")
+        apply_dhk.setCursor(Qt.PointingHandCursor)
+        apply_dhk.clicked.connect(self._on_apply_dump_hotkey)
+        dhk_row.addWidget(apply_dhk)
+        hl.addLayout(dhk_row)
+        lay.addWidget(sec_hk)
+
+        # ── 3. GIF Search API (Optional) ──────────────────────────
+        sec_gif = self._make_section("GIF LIVE SEARCH (OPTIONAL)")
+        gl = sec_gif.layout()
+        g_hint = QLabel("Starter GIFs & Favorites work with no key. Add a free KLIPY or GIPHY key for unlimited search:")
+        g_hint.setObjectName("MetaLabel")
+        g_hint.setWordWrap(True)
+        gl.addWidget(g_hint)
+
+        prov_row = QHBoxLayout()
+        prov_row.setSpacing(6)
+        self._gif_prov_combo = QComboBox()
+        self._gif_prov_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._gif_prov_combo.setMinimumContentsLength(12)
+        self._gif_prov_combo.addItem("KLIPY (Free Tenor alternative)", "klipy")
+        self._gif_prov_combo.addItem("GIPHY (Free beta key)", "giphy")
+        self._gif_prov_combo.currentIndexChanged.connect(self._on_gif_cfg_changed)
+        prov_row.addWidget(self._gif_prov_combo, 1)
+        gl.addLayout(prov_row)
+
+        self._gif_key_edit = QLineEdit()
+        self._gif_key_edit.setObjectName("DrawerInput")
+        self._gif_key_edit.setPlaceholderText("Paste KLIPY or GIPHY API key…")
+        self._gif_key_edit.setEchoMode(QLineEdit.PasswordEchoOnEdit)
+        self._gif_key_edit.editingFinished.connect(self._on_gif_cfg_changed)
+        gl.addWidget(self._gif_key_edit)
+        lay.addWidget(sec_gif)
+
+        # ── 4. Behavior ───────────────────────────────────────────
+        sec_beh = self._make_section("BEHAVIOR")
+        bl = sec_beh.layout()
+
+        self._auto_paste = ToggleSwitch(self.config.auto_paste)
+        self._auto_paste.toggled.connect(self._on_toggle_changed)
+        bl.addLayout(
+            self._toggle_row("Auto-paste on click / Enter (terminal-aware)", self._auto_paste)
+        )
+
+        self._keep_on_boot = ToggleSwitch(not self.config.clear_unpinned_on_boot)
+        self._keep_on_boot.toggled.connect(self._on_toggle_changed)
+        bl.addLayout(self._toggle_row("Keep unpinned history across reboots", self._keep_on_boot))
+
+        self._dedup = ToggleSwitch(self.config.deduplicate)
+        self._dedup.toggled.connect(self._on_toggle_changed)
+        bl.addLayout(self._toggle_row("Deduplicate & bump repeats to top", self._dedup))
+
+        self._persist_x11 = ToggleSwitch(self.config.enable_x11_persistence)
+        self._persist_x11.toggled.connect(self._on_toggle_changed)
+        bl.addLayout(
+            self._toggle_row("Keep clipboard alive when source app closes", self._persist_x11)
+        )
+        lay.addWidget(sec_beh)
+
+        # ── 5. Storage Quota & Opacity ────────────────────────────
+        sec_quota = self._make_section("STORAGE QUOTA & APPEARANCE")
+        ql = sec_quota.layout()
+
+        row_item_mb = QHBoxLayout()
+        row_item_mb.addWidget(QLabel("Max single item size (MB)"))
+        row_item_mb.addStretch(1)
+        self._max_item_spin = QDoubleSpinBox()
+        self._max_item_spin.setRange(0.5, 100.0)
+        self._max_item_spin.setSingleStep(1.0)
+        self._max_item_spin.setFixedWidth(82)
+        self._max_item_spin.valueChanged.connect(self._on_quota_changed)
+        row_item_mb.addWidget(self._max_item_spin)
+        ql.addLayout(row_item_mb)
+
+        row_cache_mb = QHBoxLayout()
+        row_cache_mb.addWidget(QLabel("Max total image cache (MB)"))
+        row_cache_mb.addStretch(1)
+        self._max_cache_spin = QDoubleSpinBox()
+        self._max_cache_spin.setRange(5.0, 500.0)
+        self._max_cache_spin.setSingleStep(10.0)
+        self._max_cache_spin.setFixedWidth(82)
+        self._max_cache_spin.valueChanged.connect(self._on_quota_changed)
+        row_cache_mb.addWidget(self._max_cache_spin)
+        ql.addLayout(row_cache_mb)
+
+        op_row = QHBoxLayout()
+        op_row.addWidget(QLabel("Panel Opacity"))
+        self._opacity_val_lbl = QLabel("98%")
+        self._opacity_val_lbl.setObjectName("MetaLabel")
+        op_row.addStretch(1)
+        op_row.addWidget(self._opacity_val_lbl)
+        ql.addLayout(op_row)
+
+        self._opacity_slider = QSlider(Qt.Horizontal)
+        self._opacity_slider.setRange(60, 100)
+        self._opacity_slider.valueChanged.connect(self._on_opacity_changed)
+        ql.addWidget(self._opacity_slider)
+        lay.addWidget(sec_quota)
+
+        # ── 6. Privacy Shield ─────────────────────────────────────
+        sec_priv = self._make_section("PRIVACY SHIELD (IGNORED APPS)")
+        pl = sec_priv.layout()
+        hint = QLabel("Copies from these apps are never saved (comma-separated):")
+        hint.setObjectName("MetaLabel")
+        hint.setWordWrap(True)
+        pl.addWidget(hint)
+
+        self._ignored_edit = QLineEdit()
+        self._ignored_edit.setObjectName("DrawerInput")
+        self._ignored_edit.editingFinished.connect(self._on_ignored_changed)
+        pl.addWidget(self._ignored_edit)
+        lay.addWidget(sec_priv)
+
+        # ── 7. Danger Cleanup ─────────────────────────────────────
+        danger_row = QHBoxLayout()
+        danger_row.setSpacing(8)
+        btn_unp = QPushButton("Clear Unpinned")
+        btn_unp.setObjectName("DangerBtn")
+        btn_unp.setCursor(Qt.PointingHandCursor)
+        btn_unp.clicked.connect(self.clear_unpinned_requested.emit)
+        danger_row.addWidget(btn_unp, 1)
+
+        self._clear_all_btn = QPushButton("Clear All History")
+        self._clear_all_btn.setObjectName("DangerBtn")
+        self._clear_all_btn.setCursor(Qt.PointingHandCursor)
+        self._clear_all_btn.clicked.connect(self._on_clear_all_clicked)
+        danger_row.addWidget(self._clear_all_btn, 1)
+        lay.addLayout(danger_row)
+
+        lay.addStretch(1)
+        scroll.setWidget(container)
+        outer.addWidget(scroll, 1)
+
+    @staticmethod
+    def _make_section(title: str) -> QFrame:
+        box = QFrame()
+        box.setObjectName("SettingsSection")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(7)
+        lbl = QLabel(title)
+        lbl.setObjectName("SectionTitle")
+        lay.addWidget(lbl)
+        return box
+
+    @staticmethod
+    def _toggle_row(label: str, switch: ToggleSwitch) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 1, 0, 1)
+        lbl = QLabel(label)
+        lbl.setStyleSheet("font-size: 12px; color: #E4E4E4;")
+        row.addWidget(lbl, 1)
+        row.addWidget(switch, 0, Qt.AlignRight)
+        return row
+
+    def refresh(self, unpinned: int, pinned: int, img_bytes: int) -> None:
+        self._confirm_clear_all = False
+        self._clear_all_btn.setText("Clear All History")
+
+        limit_str = "∞" if self.config.max_history == 0 else str(self.config.max_history)
+        self._usage_lbl.setText(
+            f"Storing {unpinned} / {limit_str} unpinned · {pinned} pinned · {format_size(img_bytes)} images"
+        )
+
+        is_unlimited = self.config.max_history == 0
+        self._limit_slider.blockSignals(True)
+        self._limit_spin.blockSignals(True)
+        self._limit_slider.setEnabled(not is_unlimited)
+        self._limit_spin.setEnabled(not is_unlimited)
+        if not is_unlimited:
+            self._limit_slider.setValue(min(500, max(5, self.config.max_history)))
+            self._limit_spin.setValue(max(5, self.config.max_history))
+        self._limit_slider.blockSignals(False)
+        self._limit_spin.blockSignals(False)
+        self._sync_preset_chips()
+
+        self._protect_pinned.setChecked(self.config.protect_pinned, animate=False)
+        self._auto_paste.setChecked(self.config.auto_paste, animate=False)
+        self._keep_on_boot.setChecked(not self.config.clear_unpinned_on_boot, animate=False)
+        self._dedup.setChecked(self.config.deduplicate, animate=False)
+        self._persist_x11.setChecked(self.config.enable_x11_persistence, animate=False)
+
+        self._max_item_spin.blockSignals(True)
+        self._max_cache_spin.blockSignals(True)
+        self._max_item_spin.setValue(self.config.max_item_size_mb)
+        self._max_cache_spin.setValue(self.config.max_image_cache_mb)
+        self._max_item_spin.blockSignals(False)
+        self._max_cache_spin.blockSignals(False)
+
+        pct = int(round(self.config.window_opacity * 100))
+        self._opacity_slider.blockSignals(True)
+        self._opacity_slider.setValue(pct)
+        self._opacity_slider.blockSignals(False)
+        self._opacity_val_lbl.setText(f"{pct}%")
+
+        idx = self._hotkey_combo.findData(self.config.hotkey)
+        if idx >= 0:
+            self._hotkey_combo.setCurrentIndex(idx)
+
+        didx = self._dump_hk_combo.findData(self.config.dump_hotkey)
+        if didx >= 0:
+            self._dump_hk_combo.setCurrentIndex(didx)
+
+        pidx = self._gif_prov_combo.findData(self.config.gif_provider)
+        if pidx >= 0:
+            self._gif_prov_combo.blockSignals(True)
+            self._gif_prov_combo.setCurrentIndex(pidx)
+            self._gif_prov_combo.blockSignals(False)
+        self._gif_key_edit.setText(self.config.gif_api_key)
+
+        self._ignored_edit.setText(", ".join(self.config.ignored_apps))
+
+    def _sync_preset_chips(self) -> None:
+        for val, btn in self._preset_btns.items():
+            active = self.config.max_history == val
+            btn.setProperty("active", "true" if active else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _apply_limit_preset(self, val: int) -> None:
+        self.config.max_history = val
+        is_unlim = val == 0
+        self._limit_slider.blockSignals(True)
+        self._limit_spin.blockSignals(True)
+        self._limit_slider.setEnabled(not is_unlim)
+        self._limit_spin.setEnabled(not is_unlim)
+        if not is_unlim:
+            self._limit_slider.setValue(min(500, val))
+            self._limit_spin.setValue(val)
+        self._limit_slider.blockSignals(False)
+        self._limit_spin.blockSignals(False)
+        self._sync_preset_chips()
+        self.config.save()
+        self.config_updated.emit()
+
+    def _on_limit_slider_changed(self, val: int) -> None:
+        self._limit_spin.blockSignals(True)
+        self._limit_spin.setValue(val)
+        self._limit_spin.blockSignals(False)
+        self.config.max_history = val
+        self._sync_preset_chips()
+        self.config.save()
+        self.config_updated.emit()
+
+    def _on_limit_spin_changed(self, val: int) -> None:
+        self._limit_slider.blockSignals(True)
+        self._limit_slider.setValue(min(500, val))
+        self._limit_slider.blockSignals(False)
+        self.config.max_history = val
+        self._sync_preset_chips()
+        self.config.save()
+        self.config_updated.emit()
+
+    def _on_quota_changed(self) -> None:
+        self.config.max_item_size_mb = float(self._max_item_spin.value())
+        self.config.max_image_cache_mb = float(self._max_cache_spin.value())
+        self.config.save()
+        self.config_updated.emit()
+
+    def _on_toggle_changed(self, _checked: bool) -> None:
+        self.config.protect_pinned = self._protect_pinned.isChecked()
+        self.config.auto_paste = self._auto_paste.isChecked()
+        self.config.clear_unpinned_on_boot = not self._keep_on_boot.isChecked()
+        self.config.deduplicate = self._dedup.isChecked()
+        self.config.enable_x11_persistence = self._persist_x11.isChecked()
+        self.config.save()
+        self.config_updated.emit()
+
+    def _on_opacity_changed(self, pct: int) -> None:
+        self._opacity_val_lbl.setText(f"{pct}%")
+        val = pct / 100.0
+        self.config.window_opacity = val
+        self.config.save()
+        self.opacity_preview.emit(val)
+
+    def _on_apply_hotkey(self) -> None:
+        binding = str(self._hotkey_combo.currentData())
+        self.config.hotkey = binding
+        self.config.save()
+        self.hotkey_apply_requested.emit(binding)
+
+    def _on_apply_dump_hotkey(self) -> None:
+        binding = str(self._dump_hk_combo.currentData())
+        self.config.dump_hotkey = binding
+        self.config.save()
+        self.dump_hotkey_apply_requested.emit(binding)
+
+    def _on_gif_cfg_changed(self) -> None:
+        self.config.gif_provider = str(self._gif_prov_combo.currentData())
+        self.config.gif_api_key = self._gif_key_edit.text().strip()
+        self.config.save()
+        self.config_updated.emit()
+
+    def _on_ignored_changed(self) -> None:
+        raw = self._ignored_edit.text()
+        apps = [a.strip().lower() for a in raw.split(",") if a.strip()]
+        self.config.ignored_apps = apps
+        self.config.save()
+        self.config_updated.emit()
+
+    def _on_clear_all_clicked(self) -> None:
+        if not self._confirm_clear_all:
+            self._confirm_clear_all = True
+            self._clear_all_btn.setText("Confirm Wipe All?")
+            return
+        self._confirm_clear_all = False
+        self._clear_all_btn.setText("Clear All History")
+        self.clear_all_requested.emit()
+
+
+class EditDrawer(QFrame):
+    """Inline snippet editor for modifying copied text before saving or pasting."""
+
+    back_requested = pyqtSignal()
+    save_requested = pyqtSignal(int, str, bool)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._item_id: int = -1
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(10)
+        lay.addLayout(_drawer_header("Edit Snippet", self.back_requested.emit))
+
+        self._editor = QPlainTextEdit()
+        self._editor.setObjectName("DrawerEditor")
+        self._editor.setStyleSheet(
+            'font-family: "Inconsolata", "DejaVu Sans Mono", monospace; font-size: 12px;'
+        )
+        lay.addWidget(self._editor, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        save_paste = QPushButton("Save & Paste")
+        save_paste.setObjectName("PrimaryBtn")
+        save_paste.setIcon(svg_icon("bolt", ACCENT_TEXT, 14))
+        save_paste.setIconSize(QSize(14, 14))
+        save_paste.setCursor(Qt.PointingHandCursor)
+        save_paste.clicked.connect(lambda: self._emit_save(True))
+        btn_row.addWidget(save_paste, 2)
+
+        save_only = QPushButton("Save")
+        save_only.setObjectName("SecondaryBtn")
+        save_only.setIcon(svg_icon("check", "#E5E5E5", 13))
+        save_only.setIconSize(QSize(13, 13))
+        save_only.setCursor(Qt.PointingHandCursor)
+        save_only.clicked.connect(lambda: self._emit_save(False))
+        btn_row.addWidget(save_only, 1)
+        lay.addLayout(btn_row)
+
+    def load_item(self, item: ClipboardItem) -> None:
+        self._item_id = item.id
+        self._editor.setPlainText(item.text_content or "")
+        self._editor.setFocus()
+
+    def _emit_save(self, paste_after: bool) -> None:
+        if self._item_id > 0:
+            self.save_requested.emit(self._item_id, self._editor.toPlainText(), paste_after)
+
+
+class ImagePreviewDrawer(QFrame):
+    """Inline image lightbox preview with paste/copy/save actions."""
+
+    back_requested = pyqtSignal()
+    paste_requested = pyqtSignal(int)
+    copy_requested = pyqtSignal(int)
+    save_image_requested = pyqtSignal(int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._item_id: int = -1
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(10)
+        lay.addLayout(_drawer_header("Image Preview", self.back_requested.emit))
+
+        self._img_lbl = QLabel()
+        self._img_lbl.setAlignment(Qt.AlignCenter)
+        self._img_lbl.setStyleSheet(
+            "background-color: #171717; "
+            "border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 8px;"
+        )
+        lay.addWidget(self._img_lbl, 1)
+
+        self._meta_lbl = QLabel("")
+        self._meta_lbl.setObjectName("MetaLabel")
+        self._meta_lbl.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self._meta_lbl)
+
+        row = QHBoxLayout()
+        row.setSpacing(7)
+        p_btn = QPushButton("Paste Image")
+        p_btn.setObjectName("PrimaryBtn")
+        p_btn.setIcon(svg_icon("bolt", ACCENT_TEXT, 14))
+        p_btn.setIconSize(QSize(14, 14))
+        p_btn.setCursor(Qt.PointingHandCursor)
+        p_btn.clicked.connect(lambda: self.paste_requested.emit(self._item_id))
+        row.addWidget(p_btn, 2)
+
+        c_btn = QPushButton("Copy")
+        c_btn.setObjectName("SecondaryBtn")
+        c_btn.setIcon(svg_icon("copy", "#E5E5E5", 13))
+        c_btn.setIconSize(QSize(13, 13))
+        c_btn.setCursor(Qt.PointingHandCursor)
+        c_btn.clicked.connect(lambda: self.copy_requested.emit(self._item_id))
+        row.addWidget(c_btn, 1)
+
+        s_btn = QPushButton("Save")
+        s_btn.setObjectName("SecondaryBtn")
+        s_btn.setIcon(svg_icon("download", "#E5E5E5", 13))
+        s_btn.setIconSize(QSize(13, 13))
+        s_btn.setCursor(Qt.PointingHandCursor)
+        s_btn.clicked.connect(lambda: self.save_image_requested.emit(self._item_id))
+        row.addWidget(s_btn, 1)
+        lay.addLayout(row)
+
+    def load_item(self, item: ClipboardItem, blob_path: Optional[Path]) -> None:
+        self._item_id = item.id
+        self._meta_lbl.setText(
+            f"{item.image_width} × {item.image_height} px  ·  {format_size(item.size_bytes)}"
+        )
+        if blob_path and blob_path.is_file():
+            pix = QPixmap(str(blob_path))
+            if not pix.isNull():
+                scaled = pix.scaled(360, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                self._img_lbl.setPixmap(scaled)
+                return
+        self._img_lbl.setText("Image file missing")

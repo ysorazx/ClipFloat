@@ -1,0 +1,1177 @@
+"""Main floating Windows 11 Fluent Dark popup window with master expression & clipboard tabs."""
+
+from __future__ import annotations
+
+import shutil
+import time
+from pathlib import Path
+from typing import Dict, List, Optional, Set
+
+from PyQt5.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPropertyAnimation,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
+from PyQt5.QtGui import QColor, QCursor, QKeyEvent, QLinearGradient, QPainter, QPainterPath, QPen
+from PyQt5.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSizeGrip,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .classifier import format_dump_text
+from .config import ClipFloatConfig, format_hotkey_label
+from .icons import render_svg_pixmap, svg_icon
+from .media_loader import MediaLoader
+from .storage import ClipboardItem, ClipboardStore
+from .styles import ACCENT, APP_QSS, PIN_GOLD
+from .ui_cards import ClipboardCard
+from .ui_drawers import DumpDrawer, EditDrawer, ImagePreviewDrawer, SettingsDrawer
+from .ui_tabs import EmojiTab, GifTab, HorizontalPillBar, KaomojiTab, SymbolsTab
+from .x11_bridge import X11Bridge, compute_popup_position
+
+
+class _MasterTabButton(QPushButton):
+    """Windows 11 Fluent master tab button with crisp bottom cyan indicator pill when active."""
+
+    def __init__(self, icon_name: str, tooltip: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._icon_name = icon_name
+        self._active = False
+        self.setObjectName("MasterTabBtn")
+        self.setToolTip(tooltip)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setFixedSize(44, 36)
+        self.setIconSize(QSize(19, 19))
+        self.set_active(False)
+
+    def set_active(self, active: bool) -> None:
+        self._active = active
+        self.setProperty("active", "true" if active else "false")
+        color = "#FFFFFF" if active else "#A4A7B3"
+        self.setIcon(svg_icon(self._icon_name, color=color, size=19))
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._active:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            pill_w = 22.0
+            pill_h = 3.0
+            x = (self.width() - pill_w) / 2.0
+            y = self.height() - pill_h - 1.0
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(ACCENT))
+            p.drawRoundedRect(QRectF(x, y, pill_w, pill_h), 1.5, 1.5)
+            p.end()
+
+
+class _FluentContainer(QFrame):
+    """Authentic Windows 11 Fluent Dark rounded surface with layered header/body/footer depth."""
+
+    def __init__(self, opacity: float = 0.99, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._surface_opacity = opacity
+
+    def set_surface_opacity(self, opacity: float) -> None:
+        self._surface_opacity = max(0.60, min(1.0, float(opacity)))
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 13.0, 13.0)
+
+        alpha = int(round(self._surface_opacity * 255))
+        body_grad = QLinearGradient(0, 0, 0, self.height())
+        body_grad.setColorAt(0.0, QColor(34, 34, 39, alpha))
+        body_grad.setColorAt(1.0, QColor(26, 26, 30, alpha))
+        p.fillPath(path, body_grad)
+
+        p.save()
+        p.setClipPath(path)
+
+        # Elevated master tab header strip
+        hdr_h = 58.0
+        hdr_grad = QLinearGradient(0, 0, 0, hdr_h)
+        hdr_grad.setColorAt(0.0, QColor(44, 44, 50, alpha))
+        hdr_grad.setColorAt(1.0, QColor(38, 38, 44, alpha))
+        p.fillRect(QRectF(0.0, 0.0, self.width(), hdr_h), hdr_grad)
+        p.setPen(QPen(QColor(255, 255, 255, 20), 1.0))
+        p.drawLine(0, int(hdr_h), self.width(), int(hdr_h))
+
+        # Subtly recessed footer strip
+        foot_h = 34.0
+        foot_y = self.height() - foot_h
+        p.fillRect(QRectF(0.0, foot_y, self.width(), foot_h), QColor(22, 22, 26, alpha))
+        p.setPen(QPen(QColor(255, 255, 255, 14), 1.0))
+        p.drawLine(0, int(foot_y), self.width(), int(foot_y))
+
+        p.restore()
+
+        # Crisp top-lit neutral 1px border
+        p.setPen(QPen(QColor(255, 255, 255, 32), 1.0))
+        p.drawPath(path)
+        p.end()
+
+
+class ClipFloatPopup(QWidget):
+    """Frameless cursor-following Windows 11-style clipboard & expression popup."""
+
+    paste_item_requested = pyqtSignal(int)
+    copy_item_requested = pyqtSignal(int)
+    paste_text_requested = pyqtSignal(str, int)
+    copy_text_requested = pyqtSignal(str, int)
+    paste_expression_requested = pyqtSignal(str)
+    paste_gif_image_requested = pyqtSignal(str)
+    pause_toggled = pyqtSignal(bool)
+    hotkey_apply_requested = pyqtSignal(str)
+    dump_hotkey_apply_requested = pyqtSignal(str)
+
+    SHADOW_MARGIN = 14
+
+    TAB_CLIPBOARD = 0
+    TAB_EMOJI = 1
+    TAB_GIF = 2
+    TAB_KAOMOJI = 3
+    TAB_SYMBOLS = 4
+
+    PAGE_MAIN = 0
+    PAGE_DUMP = 1
+    PAGE_SETTINGS = 2
+    PAGE_EDIT = 3
+    PAGE_IMG_PREVIEW = 4
+
+    SEARCH_PLACEHOLDERS = {
+        0: "Search clipboard…",
+        1: "Search emojis (fire, skull, heart, cat)…",
+        2: "Search GIFs (cat, laugh, coding, clap)…",
+        3: "Search kaomojis (shrug, table, lenny, cat)…",
+        4: "Search symbols (arrow, pi, check, euro)…",
+    }
+
+    def __init__(
+        self,
+        store: ClipboardStore,
+        config: ClipFloatConfig,
+        x11: X11Bridge,
+        media: MediaLoader,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.store = store
+        self.config = config
+        self.x11 = x11
+        self.media = media
+
+        self.keep_open = False
+        self.paused = False
+        self._modal_open = False
+        self._shown_at = 0.0
+        self._drag_offset: Optional[QPoint] = None
+
+        self._active_master_tab = self.TAB_CLIPBOARD
+        self._active_category = "all"
+        self._visible_items: List[ClipboardItem] = []
+        self._card_widgets: Dict[int, ClipboardCard] = {}
+        self._highlighted_idx = 0
+        self._selected_ids: Set[int] = set()
+
+        self.setWindowTitle("ClipFloat")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, False)
+        self.setStyleSheet(APP_QSS)
+
+        self.resize(
+            self.config.window_width + self.SHADOW_MARGIN * 2,
+            self.config.window_height + self.SHADOW_MARGIN * 2,
+        )
+
+        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade_anim.setDuration(110)
+        self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self._clear_toast)
+
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(
+            self.SHADOW_MARGIN, self.SHADOW_MARGIN, self.SHADOW_MARGIN, self.SHADOW_MARGIN
+        )
+
+        self._surface = _FluentContainer(self.config.window_opacity)
+        shadow = QGraphicsDropShadowEffect(self._surface)
+        shadow.setBlurRadius(26)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(0, 0, 0, 165))
+        self._surface.setGraphicsEffect(shadow)
+        outer.addWidget(self._surface)
+
+        surf_lay = QVBoxLayout(self._surface)
+        surf_lay.setContentsMargins(13, 10, 13, 8)
+        surf_lay.setSpacing(12)
+
+        # ── Top Windows 11 Master Tab Bar + Utility Controls ──────
+        self._header_frame = QFrame()
+        self._header_frame.setFixedHeight(40)
+        self._header_frame.setCursor(Qt.OpenHandCursor)
+        hdr = QHBoxLayout(self._header_frame)
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(3)
+
+        grip = QLabel()
+        grip.setPixmap(render_svg_pixmap("grip", "#787B86", 15))
+        grip.setToolTip("Drag to move")
+        grip.setContentsMargins(0, 0, 4, 0)
+        hdr.addWidget(grip)
+
+        self._master_btns: Dict[int, _MasterTabButton] = {}
+        for tab_idx, icon_name, tip in (
+            (self.TAB_CLIPBOARD, "clipboard", "Clipboard History  (Ctrl+1)"),
+            (self.TAB_EMOJI, "emoji", "Emoji  (Ctrl+2)"),
+            (self.TAB_GIF, "gif", "GIFs  (Ctrl+3)"),
+            (self.TAB_KAOMOJI, "kaomoji", "Kaomoji & ASCII  (Ctrl+4)"),
+            (self.TAB_SYMBOLS, "symbols", "Symbols  (Ctrl+5)"),
+        ):
+            tbtn = _MasterTabButton(icon_name, tip)
+            tbtn.clicked.connect(lambda _c, idx=tab_idx: self.switch_master_tab(idx))
+            self._master_btns[tab_idx] = tbtn
+            hdr.addWidget(tbtn)
+
+        hdr.addStretch(1)
+
+        self._dump_btn = self._header_btn("dump", "#D4D6DC", "")
+        self._dump_btn.clicked.connect(lambda: self.open_dump_drawer())
+        hdr.addWidget(self._dump_btn)
+
+        self._pause_btn = self._header_btn("pause", "#D4D6DC", "Pause / resume capture")
+        self._pause_btn.clicked.connect(self._toggle_pause)
+        hdr.addWidget(self._pause_btn)
+
+        self._keep_btn = self._header_btn("keep_top", "#D4D6DC", "Keep popup floating on top")
+        self._keep_btn.clicked.connect(self._toggle_keep_open)
+        hdr.addWidget(self._keep_btn)
+
+        self._settings_btn = self._header_btn("settings", "#D4D6DC", "Settings & History Limit (Ctrl+,)")
+        self._settings_btn.clicked.connect(self.open_settings_drawer)
+        hdr.addWidget(self._settings_btn)
+
+        surf_lay.addWidget(self._header_frame)
+
+        # ── Root Stack (Page 0 = Main Tabs, Pages 1..4 = Drawers) ─
+        self._stack = QStackedWidget()
+        surf_lay.addWidget(self._stack, 1)
+
+        # Page 0: Search Bar + Master Tab Stack
+        page_main = QWidget()
+        main_lay = QVBoxLayout(page_main)
+        main_lay.setContentsMargins(0, 6, 0, 0)
+        main_lay.setSpacing(11)
+
+        # Fluent Search Bar with crisp vector magnifying glass
+        self._search_box = QFrame()
+        self._search_box.setObjectName("SearchBox")
+        sb_lay = QHBoxLayout(self._search_box)
+        sb_lay.setContentsMargins(10, 2, 6, 2)
+        sb_lay.setSpacing(7)
+        search_ico = QLabel()
+        search_ico.setPixmap(render_svg_pixmap("search", "#9A9DA8", 14))
+        sb_lay.addWidget(search_ico)
+
+        self._search = QLineEdit()
+        self._search.setObjectName("SearchInput")
+        self._search.setPlaceholderText(self.SEARCH_PLACEHOLDERS[0])
+        self._search.setClearButtonEnabled(True)
+        self._search.textChanged.connect(self._on_search_changed)
+        self._search.installEventFilter(self)
+        sb_lay.addWidget(self._search, 1)
+        main_lay.addWidget(self._search_box)
+
+        # Master Tab Views Stack
+        self._tab_stack = QStackedWidget()
+        main_lay.addWidget(self._tab_stack, 1)
+
+        # Tab 0: Clipboard History
+        clip_tab = QWidget()
+        clip_lay = QVBoxLayout(clip_tab)
+        clip_lay.setContentsMargins(0, 0, 0, 0)
+        clip_lay.setSpacing(10)
+
+        filter_bar = HorizontalPillBar()
+        self._filter_btns: Dict[str, QPushButton] = {}
+        for key, label in (
+            ("all", "All"),
+            ("pinned", "Pinned"),
+            ("text", "Text"),
+            ("images", "Images"),
+            ("code", "Code"),
+            ("links", "Links"),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("FilterPill")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.clicked.connect(lambda _c, k=key: self._set_category(k))
+            self._filter_btns[key] = btn
+            filter_bar.add_widget(btn)
+        clip_lay.addWidget(filter_bar)
+
+        # Multi-select batch bar
+        self._sel_bar = QFrame()
+        self._sel_bar.setObjectName("SelectionBar")
+        self._sel_bar.setVisible(False)
+        sbl = QHBoxLayout(self._sel_bar)
+        sbl.setContentsMargins(9, 4, 7, 4)
+        sbl.setSpacing(5)
+        self._sel_lbl = QLabel("0 selected")
+        self._sel_lbl.setStyleSheet(f"color: {ACCENT}; font-size: 11px; font-weight: 600;")
+        sbl.addWidget(self._sel_lbl)
+        sbl.addStretch(1)
+        for label, cb in (
+            ("Dump", lambda: self.open_dump_drawer(force_scope="selected")),
+            ("Pin", self._pin_selected),
+            ("Delete", self._delete_selected),
+            ("Clear", self._clear_selection),
+        ):
+            b = QPushButton(label)
+            b.setObjectName("ChipBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.clicked.connect(cb)
+            sbl.addWidget(b)
+        clip_lay.addWidget(self._sel_bar)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setFocusPolicy(Qt.NoFocus)
+
+        self._cards_host = QWidget()
+        self._cards_host.setMinimumWidth(0)
+        self._cards_lay = QVBoxLayout(self._cards_host)
+        self._cards_lay.setContentsMargins(0, 2, 6, 6)
+        self._cards_lay.setSpacing(9)
+        self._cards_lay.addStretch(1)
+        self._scroll.setWidget(self._cards_host)
+        clip_lay.addWidget(self._scroll, 1)
+        self._tab_stack.addWidget(clip_tab)
+
+        # Tab 1: Emoji
+        self._emoji_tab = EmojiTab(self.config, self.media)
+        self._emoji_tab.insert_requested.connect(self._on_insert_expression)
+        self._emoji_tab.hover_hint.connect(self._set_hover_footer)
+        self._tab_stack.addWidget(self._emoji_tab)
+
+        # Tab 2: GIF
+        self._gif_tab = GifTab(self.config, self.media)
+        self._gif_tab.paste_url_requested.connect(self._on_insert_expression)
+        self._gif_tab.paste_image_requested.connect(self._on_insert_gif_image)
+        self._gif_tab.open_settings_requested.connect(self.open_settings_drawer)
+        self._gif_tab.toast_requested.connect(self.show_toast)
+        self._tab_stack.addWidget(self._gif_tab)
+
+        # Tab 3: Kaomoji / ASCII
+        self._kaomoji_tab = KaomojiTab(self.config)
+        self._kaomoji_tab.insert_requested.connect(self._on_insert_expression)
+        self._kaomoji_tab.hover_hint.connect(self._set_hover_footer)
+        self._tab_stack.addWidget(self._kaomoji_tab)
+
+        # Tab 4: Symbols
+        self._symbols_tab = SymbolsTab(self.config)
+        self._symbols_tab.insert_requested.connect(self._on_insert_expression)
+        self._symbols_tab.hover_hint.connect(self._set_hover_footer)
+        self._tab_stack.addWidget(self._symbols_tab)
+
+        self._stack.addWidget(page_main)
+
+        # Page 1: Dump All Drawer
+        self._dump_drawer = DumpDrawer(self.config)
+        self._dump_drawer.set_items_provider(self._resolve_dump_scope)
+        self._dump_drawer.back_requested.connect(self._show_main_page)
+        self._dump_drawer.paste_all_requested.connect(self._on_dump_paste_all)
+        self._dump_drawer.copy_all_requested.connect(self._on_dump_copy_all)
+        self._dump_drawer.export_requested.connect(self._on_dump_export)
+        self._dump_drawer.prefs_changed.connect(self._on_dump_prefs_changed)
+        self._stack.addWidget(self._dump_drawer)
+
+        # Page 2: Settings Drawer
+        self._settings_drawer = SettingsDrawer(self.config)
+        self._settings_drawer.back_requested.connect(self._show_main_page)
+        self._settings_drawer.config_updated.connect(self._on_settings_updated)
+        self._settings_drawer.opacity_preview.connect(self._surface.set_surface_opacity)
+        self._settings_drawer.hotkey_apply_requested.connect(self.hotkey_apply_requested.emit)
+        self._settings_drawer.dump_hotkey_apply_requested.connect(
+            self.dump_hotkey_apply_requested.emit
+        )
+        self._settings_drawer.clear_unpinned_requested.connect(self._on_clear_unpinned)
+        self._settings_drawer.clear_all_requested.connect(self._on_clear_all)
+        self._stack.addWidget(self._settings_drawer)
+
+        # Page 3: Edit Drawer
+        self._edit_drawer = EditDrawer()
+        self._edit_drawer.back_requested.connect(self._show_main_page)
+        self._edit_drawer.save_requested.connect(self._on_edit_saved)
+        self._stack.addWidget(self._edit_drawer)
+
+        # Page 4: Image Preview Drawer
+        self._img_drawer = ImagePreviewDrawer()
+        self._img_drawer.back_requested.connect(self._show_main_page)
+        self._img_drawer.paste_requested.connect(self._on_card_paste)
+        self._img_drawer.copy_requested.connect(self._on_card_copy)
+        self._img_drawer.save_image_requested.connect(self._on_save_single_image)
+        self._stack.addWidget(self._img_drawer)
+
+        # ── Footer Bar ────────────────────────────────────────────
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(2, 6, 0, 0)
+        footer_row.setSpacing(6)
+
+        self._footer_lbl = QLabel("0 / 50")
+        self._footer_lbl.setObjectName("FooterLabel")
+        footer_row.addWidget(self._footer_lbl)
+
+        self._toast_lbl = QLabel("")
+        self._toast_lbl.setObjectName("ToastLabel")
+        self._toast_lbl.setVisible(False)
+        footer_row.addWidget(self._toast_lbl)
+
+        footer_row.addStretch(1)
+
+        self._hint_lbl = QLabel("")
+        self._hint_lbl.setObjectName("MetaLabel")
+        footer_row.addWidget(self._hint_lbl)
+
+        grip_resize = QSizeGrip(self)
+        grip_resize.setFixedSize(12, 12)
+        grip_resize.setStyleSheet("background: transparent;")
+        footer_row.addWidget(grip_resize, 0, Qt.AlignBottom | Qt.AlignRight)
+
+        surf_lay.addLayout(footer_row)
+
+        self._sync_filter_pills()
+        self._sync_master_tabs()
+        self._update_hints()
+
+    @staticmethod
+    def _header_btn(icon_name: str, color: str, tooltip: str) -> QPushButton:
+        btn = QPushButton()
+        btn.setObjectName("HeaderIconBtn")
+        btn.setIcon(svg_icon(icon_name, color=color, size=17))
+        btn.setIconSize(QSize(17, 17))
+        btn.setToolTip(tooltip)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFocusPolicy(Qt.NoFocus)
+        return btn
+
+    def _update_hints(self) -> None:
+        dump_hk = format_hotkey_label(self.config.dump_hotkey)
+        self._dump_btn.setToolTip(
+            f"Dump everything at once  (Ctrl+D here · {dump_hk} anywhere)"
+        )
+        if self._active_master_tab == self.TAB_CLIPBOARD:
+            self._hint_lbl.setText(f"Enter: Paste · {dump_hk}: Dump All")
+        else:
+            self._hint_lbl.setText("Click to insert · Ctrl+1–5: Tabs")
+
+    # ── Master Tab Switching ──────────────────────────────────────
+
+    def switch_master_tab(self, tab_idx: int) -> None:
+        self._active_master_tab = tab_idx
+        self._show_main_page()
+        self._tab_stack.setCurrentIndex(tab_idx)
+        self._search.setPlaceholderText(self.SEARCH_PLACEHOLDERS.get(tab_idx, "Search…"))
+        self._search.blockSignals(True)
+        self._search.clear()
+        self._search.blockSignals(False)
+        self._sync_master_tabs()
+        self._update_hints()
+
+        if tab_idx == self.TAB_CLIPBOARD:
+            self.refresh_list()
+        elif tab_idx == self.TAB_EMOJI:
+            self._emoji_tab.refresh("")
+            self._footer_lbl.setText("Emoji")
+        elif tab_idx == self.TAB_GIF:
+            self._gif_tab.refresh("")
+            self._footer_lbl.setText("GIFs")
+        elif tab_idx == self.TAB_KAOMOJI:
+            self._kaomoji_tab.refresh("")
+            self._footer_lbl.setText("Kaomoji & ASCII")
+        elif tab_idx == self.TAB_SYMBOLS:
+            self._symbols_tab.refresh("")
+            self._footer_lbl.setText("Symbols")
+
+        self._search.setFocus()
+
+    def _sync_master_tabs(self) -> None:
+        for idx, btn in self._master_btns.items():
+            btn.set_active(idx == self._active_master_tab)
+
+    def _set_hover_footer(self, text: str) -> None:
+        if self._active_master_tab != self.TAB_CLIPBOARD and text:
+            self._footer_lbl.setText(text[:36])
+
+    # ── Visibility & Cursor-Following Positioning ─────────────────
+
+    def show_at_cursor(self, open_dump: bool = False) -> None:
+        self._show_main_page()
+        self._search.blockSignals(True)
+        self._search.clear()
+        self._search.blockSignals(False)
+        self._highlighted_idx = 0
+
+        if open_dump:
+            self.refresh_list()
+            self.open_dump_drawer()
+        else:
+            if self._active_master_tab == self.TAB_CLIPBOARD:
+                self.refresh_list()
+            elif self._active_master_tab == self.TAB_EMOJI:
+                self._emoji_tab.refresh("")
+            elif self._active_master_tab == self.TAB_GIF:
+                self._gif_tab.refresh("")
+            elif self._active_master_tab == self.TAB_KAOMOJI:
+                self._kaomoji_tab.refresh("")
+            elif self._active_master_tab == self.TAB_SYMBOLS:
+                self._symbols_tab.refresh("")
+        self._update_hints()
+
+        pos = self.x11.get_pointer_pos()
+        if pos is not None:
+            cx, cy = pos
+        else:
+            qp = QCursor.pos()
+            cx, cy = qp.x(), qp.y()
+
+        screen = QApplication.screenAt(QPoint(cx, cy)) or QApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        vis_w = self.width() - self.SHADOW_MARGIN * 2
+        vis_h = self.height() - self.SHADOW_MARGIN * 2
+
+        tx, ty = compute_popup_position(
+            cursor_x=cx,
+            cursor_y=cy,
+            popup_w=vis_w,
+            popup_h=vis_h,
+            screen_x=avail.x(),
+            screen_y=avail.y(),
+            screen_w=avail.width(),
+            screen_h=avail.height(),
+        )
+        win_x = tx - self.SHADOW_MARGIN
+        win_y = ty - self.SHADOW_MARGIN
+
+        self._shown_at = time.monotonic()
+        self.setWindowOpacity(0.0)
+        self.move(win_x, win_y)
+        self.show()
+        self.move(win_x, win_y)
+        self.raise_()
+        self.activateWindow()
+        try:
+            self.x11.activate_window(int(self.winId()))
+        except Exception:
+            pass
+
+        self._fade_anim.stop()
+        self._fade_anim.setStartValue(0.0)
+        self._fade_anim.setEndValue(1.0)
+        self._fade_anim.start()
+
+        if not open_dump:
+            self._search.setFocus()
+
+    def dismiss(self) -> None:
+        if self.isVisible():
+            self.hide()
+
+    def show_toast(self, message: str, duration_ms: int = 2200) -> None:
+        self._toast_lbl.setText(f"·  {message}")
+        self._toast_lbl.setVisible(True)
+        self._toast_timer.start(duration_ms)
+
+    def _clear_toast(self) -> None:
+        self._toast_lbl.setVisible(False)
+        self._toast_lbl.setText("")
+
+    # ── Clipboard Data Refresh & Rendering ────────────────────────
+
+    def refresh_list(self) -> None:
+        query = self._search.text() if self._active_master_tab == self.TAB_CLIPBOARD else ""
+        self._visible_items = self.store.list_items(category=self._active_category, query=query)
+
+        valid_ids = {it.id for it in self.store.list_items()}
+        self._selected_ids &= valid_ids
+        self._update_selection_bar()
+
+        while self._cards_lay.count() > 0:
+            child = self._cards_lay.takeAt(0)
+            w = child.widget()
+            if w is not None:
+                w.deleteLater()
+        self._card_widgets.clear()
+
+        if not self._visible_items:
+            empty = QLabel(
+                "No matches found" if query.strip() else "Clipboard is empty — copy anything to start!"
+            )
+            empty.setAlignment(Qt.AlignCenter)
+            empty.setStyleSheet("color: #8A8A8A; font-size: 13px; padding: 48px 16px;")
+            empty.setWordWrap(True)
+            self._cards_lay.addWidget(empty)
+            self._cards_lay.addStretch(1)
+            self._highlighted_idx = 0
+        else:
+            self._highlighted_idx = max(0, min(self._highlighted_idx, len(self._visible_items) - 1))
+            sel_mode = len(self._selected_ids) > 0
+            show_numbers = not query.strip()
+
+            for idx, item in enumerate(self._visible_items):
+                quick_num = (idx + 1) if (show_numbers and idx < 9) else None
+                card = ClipboardCard(
+                    item=item,
+                    blob_path=self.store.resolve_blob_path(item),
+                    quick_index=quick_num,
+                    highlighted=(idx == self._highlighted_idx),
+                    multi_selected=(item.id in self._selected_ids),
+                    selection_mode=sel_mode,
+                )
+                card.paste_requested.connect(self._on_card_paste)
+                card.copy_requested.connect(self._on_card_copy)
+                card.pin_requested.connect(self._on_card_pin)
+                card.edit_requested.connect(self._on_card_edit)
+                card.preview_requested.connect(self._on_card_preview)
+                card.delete_requested.connect(self._on_card_delete)
+                card.select_toggled.connect(self._on_card_select_toggled)
+                card.hover_entered.connect(self._on_card_hovered)
+
+                self._card_widgets[item.id] = card
+                self._cards_lay.addWidget(card)
+            self._cards_lay.addStretch(1)
+
+        if self._active_master_tab == self.TAB_CLIPBOARD:
+            self._update_footer()
+
+    def _update_footer(self) -> None:
+        total, unpinned, pinned = self.store.counts()
+        limit_str = "∞" if self.config.max_history == 0 else str(self.config.max_history)
+        if self.config.protect_pinned:
+            txt = f"{unpinned} / {limit_str}" + (f" (+{pinned} pinned)" if pinned else "")
+        else:
+            txt = f"{total} / {limit_str} items"
+        if self.paused:
+            txt = "Paused · " + txt
+        self._footer_lbl.setText(txt)
+
+    def _sync_filter_pills(self) -> None:
+        for k, btn in self._filter_btns.items():
+            btn.setProperty("active", "true" if k == self._active_category else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _set_category(self, cat: str) -> None:
+        self._active_category = cat
+        self._highlighted_idx = 0
+        self._sync_filter_pills()
+        self.refresh_list()
+
+    def _on_search_changed(self, text: str) -> None:
+        if self._active_master_tab == self.TAB_CLIPBOARD:
+            self._highlighted_idx = 0
+            self.refresh_list()
+        elif self._active_master_tab == self.TAB_EMOJI:
+            self._emoji_tab.set_query(text)
+        elif self._active_master_tab == self.TAB_GIF:
+            self._gif_tab.set_query(text)
+        elif self._active_master_tab == self.TAB_KAOMOJI:
+            self._kaomoji_tab.set_query(text)
+        elif self._active_master_tab == self.TAB_SYMBOLS:
+            self._symbols_tab.set_query(text)
+
+    # ── Expression Insertion (Emoji / GIF / Kaomoji / Symbols) ────
+
+    def _on_insert_expression(self, text: str) -> None:
+        if not self.keep_open:
+            self.hide()
+        self.paste_expression_requested.emit(text)
+
+    def _on_insert_gif_image(self, local_path: str) -> None:
+        if not self.keep_open:
+            self.hide()
+        self.paste_gif_image_requested.emit(local_path)
+
+    # ── Highlight & Selection Helpers ─────────────────────────────
+
+    def _set_highlight_index(self, new_idx: int) -> None:
+        if not self._visible_items:
+            return
+        new_idx = max(0, min(new_idx, len(self._visible_items) - 1))
+        if new_idx == self._highlighted_idx:
+            return
+        old_item = self._visible_items[self._highlighted_idx]
+        if old_item.id in self._card_widgets:
+            self._card_widgets[old_item.id].set_highlighted(False)
+
+        self._highlighted_idx = new_idx
+        cur_item = self._visible_items[self._highlighted_idx]
+        card = self._card_widgets.get(cur_item.id)
+        if card:
+            card.set_highlighted(True)
+            self._scroll.ensureWidgetVisible(card, 0, 20)
+
+    def _current_highlighted_item(self) -> Optional[ClipboardItem]:
+        if 0 <= self._highlighted_idx < len(self._visible_items):
+            return self._visible_items[self._highlighted_idx]
+        return None
+
+    def _on_card_hovered(self, item_id: int) -> None:
+        for idx, it in enumerate(self._visible_items):
+            if it.id == item_id:
+                self._set_highlight_index(idx)
+                break
+
+    def _on_card_select_toggled(self, item_id: int) -> None:
+        if item_id in self._selected_ids:
+            self._selected_ids.remove(item_id)
+        else:
+            self._selected_ids.add(item_id)
+        self._update_selection_bar()
+        sel_mode = len(self._selected_ids) > 0
+        for cid, card in self._card_widgets.items():
+            card.set_multi_selected(cid in self._selected_ids, sel_mode)
+
+    def _update_selection_bar(self) -> None:
+        cnt = len(self._selected_ids)
+        self._sel_bar.setVisible(cnt > 0)
+        self._sel_lbl.setText(f"{cnt} selected")
+
+    def _clear_selection(self) -> None:
+        self._selected_ids.clear()
+        self._update_selection_bar()
+        for card in self._card_widgets.values():
+            card.set_multi_selected(False, False)
+
+    def _pin_selected(self) -> None:
+        if not self._selected_ids:
+            return
+        self.store.set_pinned(self._selected_ids, True)
+        cnt = len(self._selected_ids)
+        self._selected_ids.clear()
+        self.refresh_list()
+        self.show_toast(f"Pinned {cnt} item(s)")
+
+    def _delete_selected(self) -> None:
+        if not self._selected_ids:
+            return
+        cnt = self.store.delete_items(self._selected_ids)
+        self._selected_ids.clear()
+        self.refresh_list()
+        self.show_toast(f"Deleted {cnt} item(s)")
+
+    # ── Card Actions ──────────────────────────────────────────────
+
+    def _on_card_paste(self, item_id: int) -> None:
+        self._show_main_page()
+        if not self.keep_open:
+            self.hide()
+        self.paste_item_requested.emit(item_id)
+
+    def _on_card_copy(self, item_id: int) -> None:
+        self.copy_item_requested.emit(item_id)
+        self.show_toast("Copied to clipboard")
+
+    def _on_card_pin(self, item_id: int) -> None:
+        updated = self.store.toggle_pin(item_id)
+        if updated:
+            self.store.enforce_limits(self.config)
+            self.refresh_list()
+            self.show_toast("Pinned" if updated.pinned else "Unpinned")
+
+    def _on_card_delete(self, item_id: int) -> None:
+        self.store.delete_item(item_id)
+        self._selected_ids.discard(item_id)
+        self.refresh_list()
+        self.show_toast("Removed")
+
+    def _on_card_edit(self, item_id: int) -> None:
+        item = self.store.get_item(item_id)
+        if not item:
+            return
+        self._edit_drawer.load_item(item)
+        self._stack.setCurrentIndex(self.PAGE_EDIT)
+
+    def _on_card_preview(self, item_id: int) -> None:
+        item = self.store.get_item(item_id)
+        if not item:
+            return
+        self._img_drawer.load_item(item, self.store.resolve_blob_path(item))
+        self._stack.setCurrentIndex(self.PAGE_IMG_PREVIEW)
+
+    def _on_edit_saved(self, item_id: int, new_text: str, paste_after: bool) -> None:
+        if not new_text.strip():
+            self.show_toast("Snippet cannot be empty")
+            return
+        self.store.update_text(item_id, new_text)
+        self._show_main_page()
+        self.refresh_list()
+        if paste_after:
+            self._on_card_paste(item_id)
+        else:
+            self.show_toast("Snippet saved")
+
+    # ── Drawers & Header Toggles ──────────────────────────────────
+
+    def _show_main_page(self) -> None:
+        self._stack.setCurrentIndex(self.PAGE_MAIN)
+        self._dump_btn.setProperty("active", "false")
+        self._settings_btn.setProperty("active", "false")
+        self._dump_btn.setIcon(svg_icon("dump", "#D4D6DC", 17))
+        self._settings_btn.setIcon(svg_icon("settings", "#D4D6DC", 17))
+        for b in (self._dump_btn, self._settings_btn):
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self._search.setFocus()
+
+    def open_dump_drawer(self, force_scope: Optional[str] = None) -> None:
+        if self._stack.currentIndex() == self.PAGE_DUMP and not force_scope:
+            self._show_main_page()
+            return
+        self._dump_drawer.refresh(len(self._selected_ids), force_scope=force_scope)
+        self._stack.setCurrentIndex(self.PAGE_DUMP)
+        self._dump_btn.setProperty("active", "true")
+        self._settings_btn.setProperty("active", "false")
+        self._dump_btn.setIcon(svg_icon("dump", ACCENT, 17))
+        self._settings_btn.setIcon(svg_icon("settings", "#D4D6DC", 17))
+        for b in (self._dump_btn, self._settings_btn):
+            b.style().unpolish(b)
+            b.style().polish(b)
+
+    def open_settings_drawer(self) -> None:
+        if self._stack.currentIndex() == self.PAGE_SETTINGS:
+            self._show_main_page()
+            return
+        _, unpinned, pinned = self.store.counts()
+        self._settings_drawer.refresh(unpinned, pinned, self.store.image_cache_bytes())
+        self._stack.setCurrentIndex(self.PAGE_SETTINGS)
+        self._settings_btn.setProperty("active", "true")
+        self._dump_btn.setProperty("active", "false")
+        self._settings_btn.setIcon(svg_icon("settings", ACCENT, 17))
+        self._dump_btn.setIcon(svg_icon("dump", "#D4D6DC", 17))
+        for b in (self._dump_btn, self._settings_btn):
+            b.style().unpolish(b)
+            b.style().polish(b)
+
+    def _toggle_pause(self) -> None:
+        self.paused = not self.paused
+        self._pause_btn.setIcon(
+            svg_icon("play" if self.paused else "pause", PIN_GOLD if self.paused else "#D4D6DC", 17)
+        )
+        self._pause_btn.setProperty("paused", "true" if self.paused else "false")
+        self._pause_btn.style().unpolish(self._pause_btn)
+        self._pause_btn.style().polish(self._pause_btn)
+        self.pause_toggled.emit(self.paused)
+        if self._active_master_tab == self.TAB_CLIPBOARD:
+            self._update_footer()
+        self.show_toast("Capture paused" if self.paused else "Capture resumed")
+
+    def _toggle_keep_open(self) -> None:
+        self.keep_open = not self.keep_open
+        self._keep_btn.setIcon(svg_icon("keep_top", ACCENT if self.keep_open else "#D4D6DC", 17))
+        self._keep_btn.setProperty("active", "true" if self.keep_open else "false")
+        self._keep_btn.style().unpolish(self._keep_btn)
+        self._keep_btn.style().polish(self._keep_btn)
+        self.show_toast("Pinned open" if self.keep_open else "Auto-dismiss enabled")
+
+    # ── Dump All Logic ────────────────────────────────────────────
+
+    def _resolve_dump_scope(self, scope: str) -> List[ClipboardItem]:
+        if scope == "selected":
+            return self.store.get_items_by_ids(list(self._selected_ids))
+        if scope == "pinned":
+            return self.store.list_items(category="pinned")
+        if scope == "filtered":
+            return list(self._visible_items)
+        return self.store.list_items(category="all")
+
+    def quick_dump_now(self) -> None:
+        scope = "selected" if self._selected_ids else self.config.dump_scope
+        items = self._resolve_dump_scope(scope)
+        joined, count = format_dump_text(
+            items, separator=self.config.dump_separator, order=self.config.dump_order
+        )
+        if count == 0:
+            self.show_toast("Nothing to dump")
+            return
+        self._on_dump_paste_all(joined, count)
+
+    def _on_dump_paste_all(self, text: str, count: int) -> None:
+        self._show_main_page()
+        if not self.keep_open:
+            self.hide()
+        self.paste_text_requested.emit(text, count)
+
+    def _on_dump_copy_all(self, text: str, count: int) -> None:
+        self.copy_text_requested.emit(text, count)
+        self.show_toast(f"Copied {count} items combined")
+
+    def _on_dump_prefs_changed(self, scope: str, sep: str, order: str) -> None:
+        self.config.dump_scope = scope
+        self.config.dump_separator = sep
+        self.config.dump_order = order
+        self.config.save()
+
+    def _on_dump_export(self, scope: str, sep: str, order: str) -> None:
+        items = self._resolve_dump_scope(scope)
+        if not items:
+            self.show_toast("Nothing to export")
+            return
+        self._modal_open = True
+        try:
+            default_name = str(Path.home() / f"clipfloat_dump_{int(time.time())}.txt")
+            file_path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export Clipboard History",
+                default_name,
+                "Plain Text (*.txt);;Markdown (*.md);;JSON (*.json)",
+            )
+        finally:
+            self._modal_open = False
+            self.activateWindow()
+        if not file_path:
+            return
+        text_cnt, img_cnt = self.store.export_items(
+            items, Path(file_path), separator=sep, order=order
+        )
+        msg = f"Exported {text_cnt} text" + (f" + {img_cnt} img" if img_cnt else "")
+        self.show_toast(msg, 3000)
+
+    def _on_save_single_image(self, item_id: int) -> None:
+        item = self.store.get_item(item_id)
+        if not item:
+            return
+        src = self.store.resolve_blob_path(item)
+        if not src or not src.is_file():
+            self.show_toast("Image file missing")
+            return
+        self._modal_open = True
+        try:
+            default_name = str(Path.home() / f"clipfloat_image_{item.id}.png")
+            dest, _ = QFileDialog.getSaveFileName(
+                self, "Save Clipboard Image", default_name, "PNG Image (*.png)"
+            )
+        finally:
+            self._modal_open = False
+            self.activateWindow()
+        if dest:
+            shutil.copy2(src, dest)
+            self.show_toast("Image saved")
+
+    # ── Settings Callbacks ────────────────────────────────────────
+
+    def _on_settings_updated(self) -> None:
+        self.store.enforce_limits(self.config)
+        self.refresh_list()
+        self._gif_tab.refresh()
+        self._update_hints()
+        _, unpinned, pinned = self.store.counts()
+        self._settings_drawer.refresh(unpinned, pinned, self.store.image_cache_bytes())
+        lim = "∞" if self.config.max_history == 0 else str(self.config.max_history)
+        self.show_toast(f"Saved (limit: {lim})")
+
+    def _on_clear_unpinned(self) -> None:
+        removed = self.store.clear_unpinned()
+        self.refresh_list()
+        _, unpinned, pinned = self.store.counts()
+        self._settings_drawer.refresh(unpinned, pinned, self.store.image_cache_bytes())
+        self.show_toast(f"Cleared {removed} unpinned item(s)")
+
+    def _on_clear_all(self) -> None:
+        removed = self.store.clear_all()
+        self._selected_ids.clear()
+        self.refresh_list()
+        _, unpinned, pinned = self.store.counts()
+        self._settings_drawer.refresh(unpinned, pinned, self.store.image_cache_bytes())
+        self.show_toast(f"Cleared all ({removed} items)")
+
+    # ── Keyboard, Drag, & Focus Handling ──────────────────────────
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self._search:
+            if event.type() == QEvent.FocusIn:
+                self._search_box.setProperty("focused", "true")
+                self._search_box.style().unpolish(self._search_box)
+                self._search_box.style().polish(self._search_box)
+            elif event.type() == QEvent.FocusOut:
+                self._search_box.setProperty("focused", "false")
+                self._search_box.style().unpolish(self._search_box)
+                self._search_box.style().polish(self._search_box)
+            elif event.type() == QEvent.KeyPress:
+                if self._handle_main_keypress(event):
+                    return True
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._handle_main_keypress(event):
+            return
+        super().keyPressEvent(event)
+
+    def _handle_main_keypress(self, event: QKeyEvent) -> bool:
+        key = event.key()
+        mods = event.modifiers()
+
+        if key == Qt.Key_Escape:
+            if self._stack.currentIndex() != self.PAGE_MAIN:
+                self._show_main_page()
+            elif self._search.text():
+                self._search.clear()
+            elif self._selected_ids:
+                self._clear_selection()
+            else:
+                self.dismiss()
+            return True
+
+        # Switch master tabs with Ctrl+1..5
+        if (mods & Qt.ControlModifier) and Qt.Key_1 <= key <= Qt.Key_5:
+            self.switch_master_tab(key - Qt.Key_1)
+            return True
+
+        if (mods & Qt.ControlModifier) and key == Qt.Key_Comma:
+            self.open_settings_drawer()
+            return True
+
+        if self._stack.currentIndex() == self.PAGE_DUMP:
+            if key in (Qt.Key_Return, Qt.Key_Enter) and (mods & Qt.ControlModifier):
+                self._dump_drawer.trigger_paste_all()
+                return True
+            return False
+
+        if self._stack.currentIndex() != self.PAGE_MAIN:
+            return False
+
+        if (mods & Qt.ControlModifier) and (mods & Qt.ShiftModifier) and key == Qt.Key_D:
+            self.quick_dump_now()
+            return True
+
+        if (mods & Qt.ControlModifier) and key == Qt.Key_D:
+            self.open_dump_drawer()
+            return True
+
+        # List-specific shortcuts apply when on Clipboard tab
+        if self._active_master_tab != self.TAB_CLIPBOARD:
+            return False
+
+        if (mods & Qt.ControlModifier) and key == Qt.Key_P:
+            cur = self._current_highlighted_item()
+            if cur:
+                self._on_card_pin(cur.id)
+            return True
+
+        if key == Qt.Key_Down:
+            self._set_highlight_index(self._highlighted_idx + 1)
+            return True
+
+        if key == Qt.Key_Up:
+            self._set_highlight_index(self._highlighted_idx - 1)
+            return True
+
+        if key in (Qt.Key_Return, Qt.Key_Enter):
+            cur = self._current_highlighted_item()
+            if cur:
+                if mods & Qt.ShiftModifier:
+                    self._on_card_copy(cur.id)
+                else:
+                    self._on_card_paste(cur.id)
+            return True
+
+        if key == Qt.Key_Delete and (not self._search.hasFocus() or not self._search.text()):
+            cur = self._current_highlighted_item()
+            if cur:
+                self._on_card_delete(cur.id)
+            return True
+
+        if key == Qt.Key_Space and (
+            (mods & Qt.ControlModifier) or (not self._search.hasFocus())
+        ):
+            cur = self._current_highlighted_item()
+            if cur:
+                self._on_card_select_toggled(cur.id)
+            return True
+
+        if Qt.Key_1 <= key <= Qt.Key_9 and mods == Qt.NoModifier and not self._search.text():
+            idx = key - Qt.Key_1
+            if idx < len(self._visible_items):
+                self._on_card_paste(self._visible_items[idx].id)
+            return True
+
+        return False
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and event.pos().y() <= self.SHADOW_MARGIN + 46:
+            self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+            self._header_frame.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and (event.buttons() & Qt.LeftButton):
+            self.move(event.globalPos() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._drag_offset is not None:
+            self._drag_offset = None
+            self._header_frame.setCursor(Qt.OpenHandCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        w = self.width() - self.SHADOW_MARGIN * 2
+        h = self.height() - self.SHADOW_MARGIN * 2
+        if w >= 320 and h >= 400:
+            self.config.window_width = w
+            self.config.window_height = h
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.ActivationChange:
+            if (
+                not self.isActiveWindow()
+                and self.isVisible()
+                and not self.keep_open
+                and not self._modal_open
+                and (time.monotonic() - self._shown_at) > 0.22
+            ):
+                self.dismiss()
+        super().changeEvent(event)
