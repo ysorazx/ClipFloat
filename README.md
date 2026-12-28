@@ -12,7 +12,7 @@
 [![Python](https://img.shields.io/badge/Python-3.8%2B-2b2b2b?style=for-the-badge&logo=python&logoColor=60CDFF)](https://www.python.org/)
 [![PyQt5](https://img.shields.io/badge/UI-PyQt5%20%2B%20SVG-2b2b2b?style=for-the-badge&logo=qt&logoColor=60CDFF)](https://riverbankcomputing.com/software/pyqt/)
 [![C Trigger](https://img.shields.io/badge/IPC%20Trigger-C%20%3C1ms-2b2b2b?style=for-the-badge&logo=c&logoColor=60CDFF)](src/trigger/clipfloat_trigger.c)
-[![Zero Sudo](https://img.shields.io/badge/Install-100%25%20User--Space-2b2b2b?style=for-the-badge&logoColor=6CCB5F)](#quick-install-clone-anywhere--no-sudo)
+[![Zero Sudo](https://img.shields.io/badge/Install-100%25%20User--Space-2b2b2b?style=for-the-badge&logoColor=6CCB5F)](#how-to-install--run-clone-anywhere--no-sudo)
 [![License](https://img.shields.io/badge/License-MIT-2b2b2b?style=for-the-badge)](LICENSE)
 
 <br/>
@@ -23,26 +23,41 @@
 
 ---
 
+> [!CAUTION]
+> ## LEGAL DISCLAIMER, NO WARRANTY & LIMITATION OF LIABILITY — READ BEFORE USE
+>
+> **This project is open-source software licensed strictly under the [MIT License](LICENSE). Please read the full [LICENSE](LICENSE) file before downloading, installing, running, modifying, or distributing this software.**
+>
+> 1. **PROVIDED "AS IS" — NO GUARANTEE OF ANY KIND:** ClipFloat is provided strictly **"AS IS"**, **WITHOUT WARRANTY, GUARANTEE, OR CONDITION OF ANY KIND**, whether express, implied, or statutory — including, without limitation, any implied warranties of merchantability, fitness for a particular purpose, non-infringement, security, data integrity, or compatibility with your OS, display server, or applications.
+> 2. **100% USER RESPONSIBILITY:** By downloading, installing, running, or modifying ClipFloat, **you assume full and sole responsibility and all risk** for how it is used and for any outcome resulting from its operation — including, without limitation, accidental pasting of clipboard contents or sensitive data into chats/terminals/browsers, data loss, storage usage, hotkey conflicts, desktop behavior, or compliance with any school, university, employer, or system-administrator policies.
+> 3. **ZERO LIABILITY:** In no event shall the author(s), maintainer(s), or contributor(s) be held liable or responsible in any way, under any legal theory (contract, tort, negligence, strict liability, or otherwise), for **any direct, indirect, incidental, special, exemplary, punitive, or consequential damages, losses, claims, or liabilities of any sort or kind** arising out of or in connection with this software or the use or inability to use it.
+> 4. **ACCEPTANCE:** Using this software means you have read and agreed to the terms of the [MIT License](LICENSE) and this disclaimer. **If you do not agree, do not install or use ClipFloat.**
+
+---
+
 ## Table of Contents
 
-1. [Why ClipFloat Exists](#why-clipfloat-exists)
-2. [Visual Showcase](#visual-showcase)
-3. [Quick Install (Clone Anywhere — No `sudo`)](#quick-install-clone-anywhere--no-sudo)
-4. [Complete Feature Breakdown](#complete-feature-breakdown)
-5. [System Architecture (Mermaid Maps)](#system-architecture-mermaid-maps)
+1. [Legal Disclaimer (MIT License)](#legal-disclaimer-no-warranty--limitation-of-liability--read-before-use)
+2. [Why ClipFloat Exists](#why-clipfloat-exists)
+3. [Visual Showcase](#visual-showcase)
+4. [How to Install & Run (Clone Anywhere — No `sudo`)](#how-to-install--run-clone-anywhere--no-sudo)
+5. [Default Shortcuts (Quick Start)](#default-shortcuts-quick-start)
+6. [Useful Stuff to Know](#useful-stuff-to-know)
+7. [Complete Feature Breakdown](#complete-feature-breakdown)
+8. [System Architecture (Mermaid Maps)](#system-architecture-mermaid-maps)
    - [High-Level Process & IPC Topology](#1-high-level-process--ipc-topology)
    - [Clipboard Capture, Privacy Shield & X11 Persistence Pipeline](#2-clipboard-capture-privacy-shield--x11-persistence-pipeline)
    - [Low-Level Auto-Paste & Global Instant Dump Choreography](#3-low-level-auto-paste--global-instant-dump-choreography)
    - [Data Model & Persistence Schema](#4-data-model--persistence-schema)
    - [Codebase & Module Dependency Map](#5-codebase--module-dependency-map)
-6. [Low-Level Engineering Deep Dive](#low-level-engineering-deep-dive)
-7. [Libraries & Tech Stack Explained](#libraries--tech-stack-explained)
-8. [Repository Structure](#repository-structure)
-9. [Keyboard Shortcuts & Controls](#keyboard-shortcuts--controls)
-10. [CLI Reference](#cli-reference)
-11. [Configuration Reference (`config.json`)](#configuration-reference-configjson)
-12. [Running Tests & Development](#running-tests--development)
-13. [Troubleshooting & Uninstall](#troubleshooting--uninstall)
+9. [Low-Level Engineering Deep Dive](#low-level-engineering-deep-dive)
+10. [Libraries & Tech Stack Explained](#libraries--tech-stack-explained)
+11. [Repository Structure](#repository-structure)
+12. [All Keyboard Shortcuts & Controls](#keyboard-shortcuts--controls)
+13. [CLI Reference](#cli-reference)
+14. [Configuration Reference (`config.json`)](#configuration-reference-configjson)
+15. [Running Tests & Development](#running-tests--development)
+16. [Troubleshooting & Uninstall](#troubleshooting--uninstall)
 
 ---
 
@@ -84,9 +99,11 @@ On locked-down Linux workstations (like 42 / 1337 school clusters, university la
 
 ---
 
-## Quick Install (Clone Anywhere — No `sudo`)
+## How to Install & Run (Clone Anywhere — No `sudo`)
 
 <img src="https://media.giphy.com/media/JIX9t2j0ZTN9S/200w.gif" width="130" align="right" alt="Hacker Cat Typing" />
+
+### 1. Install (One Command — Works From Any Folder)
 
 Clone into **any directory** (`/tmp`, `~`, `/goinfre`, wherever) and run `./install.sh` — **and boom**:
 
@@ -96,19 +113,31 @@ cd ClipFloat
 ./install.sh
 ```
 
-What `./install.sh` automatically does (zero `sudo`):
+What `./install.sh` automatically does (100% user-space, zero `sudo`):
 1. Finds a Python 3 interpreter with `PyQt5` (automatically bypassing `pyenv`/venv shims that lack system Qt5).
 2. Copies the app standalone into `~/.local/share/clipfloat/app/` *(you can delete or move the cloned folder afterward and ClipFloat keeps working!)*.
 3. Compiles `src/trigger/clipfloat_trigger.c` with `gcc`/`clang`/`cc` into `~/.local/bin/clipfloat-trigger` (`< 1 ms` hotkey trigger).
 4. Installs `~/.local/bin/clipfloat` CLI & daemon launcher.
-5. Writes `~/.config/autostart/clipfloat.desktop` so the background daemon starts automatically on every login.
-6. Registers both GNOME global shortcuts cleanly (preserving all your existing shortcuts):
-   - **`Super + V`** (`Win + V`) → Open/close ClipFloat right at your mouse cursor
-   - **`Super + Alt + V`** (`Win + Alt + V`) → **Instant Dump Everything** directly into whatever app you're in
+5. Writes `~/.config/autostart/clipfloat.desktop` so the background daemon launches automatically as soon as you log in.
+6. Registers both GNOME global shortcuts cleanly (preserving all your existing shortcuts).
 7. Pre-caches all 196 full-color Twemoji PNGs & 12 starter reaction GIFs locally.
-8. Starts the background daemon immediately.
+8. Starts the background daemon immediately — you can press **`Super + V`** right away!
 
-### Installer Flags
+### 2. How to Run & Control Manually
+
+ClipFloat **runs automatically at login** and stays alive in the background, so you normally never need to launch it manually. When you do want to control it from a terminal:
+
+```bash
+clipfloat --status      # Check if the background daemon is running (PID, count, limit)
+clipfloat --start       # Start the background daemon cleanly detached
+clipfloat --stop        # Stop the background daemon
+clipfloat --toggle      # Open/close the popup at your current mouse position
+clipfloat --quick-dump  # Instantly dump & paste all history into the active window
+```
+
+*(If `~/.local/bin` isn't in your `$PATH`, run `~/.local/bin/clipfloat --status` or add `export PATH="$HOME/.local/bin:$PATH"` to your `~/.bashrc` / `~/.zshrc`.)*
+
+### 3. Installer Flags
 
 | Flag | Effect |
 | :--- | :--- |
@@ -118,8 +147,43 @@ What `./install.sh` automatically does (zero `sudo`):
 | `./install.sh --no-cache` | Skip pre-downloading the Twemoji & starter GIF cache |
 
 > **Non-GNOME desktops (KDE, XFCE, i3, Awesome, bspwm, etc.):** Bind these two commands in your WM/DE shortcut settings:
-> - Open popup: `~/.local/bin/clipfloat-trigger toggle`
-> - Instant Dump All: `~/.local/bin/clipfloat-trigger quick-dump`
+> - **Open popup:** `~/.local/bin/clipfloat-trigger toggle`
+> - **Instant Dump All:** `~/.local/bin/clipfloat-trigger quick-dump`
+
+---
+
+## Default Shortcuts (Quick Start)
+
+| Default Shortcut | Where It Works | What It Does |
+| :--- | :--- | :--- |
+| **`Super + V`** *(Win + V)* | **Global (anywhere)** | Summons / closes ClipFloat right at your mouse cursor |
+| **`Super + Alt + V`** *(Win + Alt + V)* | **Global (anywhere)** | **Instant Dump Everything** — merges & pastes your history directly into Discord, terminal, browser, or any focused app **without opening the popup** |
+| **`Ctrl + 1` – `Ctrl + 5`** | Inside popup | Switch master tabs: `1` Clipboard · `2` Emoji · `3` GIF · `4` Kaomoji · `5` Symbols |
+| **`Enter`** / **Click** | Inside popup | Auto-pastes selected item into your previous window (`Shift+Enter` copies without pasting) |
+| **`1` – `9`** | Inside popup *(empty search)* | Instant-pastes the top 9 clipboard items |
+| **`Ctrl + D`** | Inside popup | Opens the **Dump Everything** drawer (choose scope, order, separator, Copy, Export) |
+| **`Ctrl + ,`** | Inside popup | Opens **Settings** (change your history limit, hotkeys, opacity, GIF API key, ignored apps) |
+| **`Esc`** | Inside popup | Closes drawer / clears search / dismisses popup |
+
+> Want different global shortcuts? Open **Settings (`⚙`) → Global Hotkeys** to rebind either **`Open Popup`** (`Win+V`, `Ctrl+Alt+V`, `Win+Shift+V`, `Alt+V`) or **`Instant Dump Anywhere`** (`Win+Alt+V`, `Ctrl+Shift+D`, `Win+Shift+D`, `Ctrl+Alt+D`, `Ctrl+D`) in one click. See [All Keyboard Shortcuts & Controls](#keyboard-shortcuts--controls) for the complete list.
+
+---
+
+## Useful Stuff to Know
+
+- **X11 Session Required:** ClipFloat talks directly to X11 (`libX11` + `libXtst`) for mouse coordinates, active-window detection, clipboard persistence, and auto-paste. Run `echo $XDG_SESSION_TYPE` to confirm you're on `x11` (native Wayland compositors block global window inspection and synthetic keystrokes by design).
+- **Your GNOME Notification Tray Still Works:** Binding `Super + V` to ClipFloat removes the duplicate `<Super>v` binding from GNOME's message tray while leaving **`Super + M`** intact for notifications.
+- **Smart Terminal Pasting (`Ctrl+Shift+V` vs `Ctrl+V`):** ClipFloat checks the active window's `WM_CLASS` before pasting — terminals (`terminator`, `gnome-terminal`, `kitty`, `alacritty`, `wezterm`, `konsole`, `tilix`, `xterm`, etc.) automatically receive **`Ctrl+Shift+V`**, while browsers, Discord, VS Code, and JetBrains receive **`Ctrl+V`**. Using another terminal? Add its class name to `terminal_apps` in `~/.local/share/clipfloat/config.json`.
+- **Passwords & Privacy:** KeePassXC, 1Password, Bitwarden, Enpass, `gnome-keyring`, and password-manager MIME hints are ignored automatically. For extra safety before copying API keys or secrets from a browser/terminal, hit the **Pause (`⏸`)** button in the top bar (or add apps in **Settings → Privacy Shield**).
+- **Safe to Delete the Cloned Repo:** Running `./install.sh` (without `--dev`) copies the code to `~/.local/share/clipfloat/app/`, so you can freely delete the downloaded `ClipFloat/` folder afterward.
+- **Quota-Friendly by Default:** Built with school/shared home-directory limits in mind (`50` items default, `5 MB` max single item, `50 MB` max image cache, `30 MB` LRU GIF cache). Lowering your history limit or deleting an image immediately deletes its PNG blob from disk.
+- **GIFs in Discord & Live Unlimited Search:** Leave GIF paste mode on **`Paste URL`** (default) so Discord embeds animated GIFs cleanly. The 12 built-in starter GIFs + Favorites (`★` and `+` custom URL) work with zero API key; for unlimited live search, grab a free API key from [KLIPY](https://klipy.com) or [GIPHY Developers](https://developers.giphy.com) and drop it into **Settings → GIF Live Search**.
+- **Where Your Data Lives:**
+  - App install: `~/.local/share/clipfloat/app/`
+  - History DB & image blobs: `~/.local/share/clipfloat/history.db` & `blobs/`
+  - Settings: `~/.local/share/clipfloat/config.json`
+  - Daemon log: `~/.local/share/clipfloat/daemon.log`
+  - Login autostart: `~/.config/autostart/clipfloat.desktop`
 
 ---
 
