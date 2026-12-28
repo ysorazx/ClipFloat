@@ -4,15 +4,16 @@
 
 # ClipFloat
 
-### A Windows 11 Fluent Dark Floating Clipboard & Expression Panel for Linux (X11)
+### A Windows 11 Fluent Dark Floating Clipboard & Expression Panel for Linux
 
-**Zero `sudo` · Zero GNOME extensions · `< 1 ms` C socket wakeup · Follows your mouse cursor · Global Instant Dump Anywhere**
+**Zero `sudo` · Zero GNOME extensions · `< 1 ms` C socket wakeup · Works across Linux distros (X11 + Wayland) · One-click HTTPS updates (no SSH)**
 
-[![Platform](https://img.shields.io/badge/Platform-Linux%20X11-2b2b2b?style=for-the-badge&logo=linux&logoColor=60CDFF)](https://github.com/ysorazx/ClipFloat)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20(X11%20%2B%20Wayland)-2b2b2b?style=for-the-badge&logo=linux&logoColor=60CDFF)](https://github.com/ysorazx/ClipFloat)
 [![Python](https://img.shields.io/badge/Python-3.8%2B-2b2b2b?style=for-the-badge&logo=python&logoColor=60CDFF)](https://www.python.org/)
 [![PyQt5](https://img.shields.io/badge/UI-PyQt5%20%2B%20SVG-2b2b2b?style=for-the-badge&logo=qt&logoColor=60CDFF)](https://riverbankcomputing.com/software/pyqt/)
 [![C Trigger](https://img.shields.io/badge/IPC%20Trigger-C%20%3C1ms-2b2b2b?style=for-the-badge&logo=c&logoColor=60CDFF)](src/trigger/clipfloat_trigger.c)
 [![Zero Sudo](https://img.shields.io/badge/Install-100%25%20User--Space-2b2b2b?style=for-the-badge&logoColor=6CCB5F)](#how-to-install--run-clone-anywhere--no-sudo)
+[![Auto Update](https://img.shields.io/badge/Updates-Zero--SSH%20HTTPS-2b2b2b?style=for-the-badge&logoColor=60CDFF)](#3-updating-clipfloat-no-ssh-or-git-needed)
 [![License](https://img.shields.io/badge/License-MIT-2b2b2b?style=for-the-badge)](LICENSE)
 
 <br/>
@@ -91,9 +92,9 @@ On locked-down Linux workstations (like 42 / 1337 school clusters, university la
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/kaomoji.png" width="265" alt="Kaomoji Tab" /> | <img src="docs/screenshots/symbols.png" width="265" alt="Symbols Tab" /> | <img src="docs/screenshots/dump.png" width="265" alt="Dump Drawer" /> |
 
-| Inline Settings & Limits (`Ctrl+,`) |
-| :---: |
-| <img src="docs/screenshots/settings.png" width="280" alt="Settings Drawer" /> |
+| Inline Settings & Limits (`Ctrl+,`) | Zero-SSH HTTPS App Updates |
+| :---: | :---: |
+| <img src="docs/screenshots/settings.png" width="265" alt="Settings Drawer" /> | <img src="docs/screenshots/settings_updates.png" width="265" alt="App Updates in Settings" /> |
 
 </div>
 
@@ -114,12 +115,12 @@ cd ClipFloat
 ```
 
 What `./install.sh` automatically does (100% user-space, zero `sudo`):
-1. Finds a Python 3 interpreter with `PyQt5` (automatically bypassing `pyenv`/venv shims that lack system Qt5).
+1. Finds a Python 3 interpreter with `PyQt5` (automatically bypassing `pyenv`/venv shims that lack system Qt5) — and if your distro doesn't ship system `PyQt5`, it automatically creates a self-contained user-space venv at `~/.local/share/clipfloat/venv` and installs `PyQt5` via `pip` with zero `sudo`.
 2. Copies the app standalone into `~/.local/share/clipfloat/app/` *(you can delete or move the cloned folder afterward and ClipFloat keeps working!)*.
 3. Compiles `src/trigger/clipfloat_trigger.c` with `gcc`/`clang`/`cc` into `~/.local/bin/clipfloat-trigger` (`< 1 ms` hotkey trigger).
-4. Installs `~/.local/bin/clipfloat` CLI & daemon launcher.
+4. Installs `~/.local/bin/clipfloat` CLI & daemon launcher and writes `.version.json` for update tracking.
 5. Writes `~/.config/autostart/clipfloat.desktop` so the background daemon launches automatically as soon as you log in.
-6. Registers both GNOME global shortcuts cleanly (preserving all your existing shortcuts).
+6. Auto-detects your desktop environment (**GNOME, Cinnamon, XFCE, MATE**) and registers both global shortcuts cleanly (preserving all your existing shortcuts), or prints exact 2-line bindings for **KDE, Hyprland, Sway, i3, Awesome, bspwm**.
 7. Pre-caches all 196 full-color Twemoji PNGs & 12 starter reaction GIFs locally.
 8. Starts the background daemon immediately — you can press **`Super + V`** right away!
 
@@ -128,16 +129,32 @@ What `./install.sh` automatically does (100% user-space, zero `sudo`):
 ClipFloat **runs automatically at login** and stays alive in the background, so you normally never need to launch it manually. When you do want to control it from a terminal:
 
 ```bash
-clipfloat --status      # Check if the background daemon is running (PID, count, limit)
-clipfloat --start       # Start the background daemon cleanly detached
-clipfloat --stop        # Stop the background daemon
-clipfloat --toggle      # Open/close the popup at your current mouse position
-clipfloat --quick-dump  # Instantly dump & paste all history into the active window
+clipfloat --status        # Check if the background daemon is running (PID, count, limit)
+clipfloat --start         # Start the background daemon cleanly detached
+clipfloat --stop          # Stop the background daemon
+clipfloat --restart       # Restart the background daemon cleanly
+clipfloat --toggle        # Open/close the popup at your current mouse position
+clipfloat --quick-dump    # Instantly dump & paste all history into the active window
+clipfloat --check-update  # Check GitHub over HTTPS for a newer build
+clipfloat --update        # Self-update over HTTPS & restart (no SSH or git needed)
 ```
 
 *(If `~/.local/bin` isn't in your `$PATH`, run `~/.local/bin/clipfloat --status` or add `export PATH="$HOME/.local/bin:$PATH"` to your `~/.bashrc` / `~/.zshrc`.)*
 
-### 3. Installer Flags
+### 3. Updating ClipFloat (No SSH or Git Needed)
+
+Anyone can update ClipFloat in one click — **no SSH keys, no `git`, and no `sudo` required**:
+
+- **Inside the app:** Open **Settings (`⚙`) → App Updates (GitHub HTTPS)** → click **Check for Updates** → **Update Now**.
+- **From any terminal:** Run `clipfloat --update`.
+
+How the self-updater stays safe:
+- Downloads the latest archive directly over public **GitHub HTTPS** (`api.github.com` + `codeload.github.com`).
+- Validates every tarball entry against path-traversal and symlink escapes before extracting.
+- Byte-compiles every Python module (`compileall`) before touching your live installation.
+- Performs an atomic directory swap with automatic `.bak` rollback on error, recompiles `clipfloat-trigger` if `gcc`/`clang` is present, restarts the daemon automatically, and **100% preserves** your `history.db`, pinned items, image blobs, `config.json`, and favorite GIFs.
+
+### 4. Installer Flags
 
 | Flag | Effect |
 | :--- | :--- |
@@ -146,7 +163,7 @@ clipfloat --quick-dump  # Instantly dump & paste all history into the active win
 | `./install.sh --no-start` | Install everything without starting the daemon yet |
 | `./install.sh --no-cache` | Skip pre-downloading the Twemoji & starter GIF cache |
 
-> **Non-GNOME desktops (KDE, XFCE, i3, Awesome, bspwm, etc.):** Bind these two commands in your WM/DE shortcut settings:
+> **KDE / Hyprland / Sway / i3 / Awesome / bspwm:** Bind these two commands in your WM/DE shortcut settings:
 > - **Open popup:** `~/.local/bin/clipfloat-trigger toggle`
 > - **Instant Dump All:** `~/.local/bin/clipfloat-trigger quick-dump`
 
@@ -171,7 +188,10 @@ clipfloat --quick-dump  # Instantly dump & paste all history into the active win
 
 ## Useful Stuff to Know
 
-- **X11 Session Required:** ClipFloat talks directly to X11 (`libX11` + `libXtst`) for mouse coordinates, active-window detection, clipboard persistence, and auto-paste. Run `echo $XDG_SESSION_TYPE` to confirm you're on `x11` (native Wayland compositors block global window inspection and synthetic keystrokes by design).
+- **Cross-Distro Linux (X11 Native + Wayland Support):**
+  - **Distros:** Works zero-`sudo` on **Ubuntu, Debian, Linux Mint, Pop!_OS, Fedora, Arch, Manjaro, openSUSE**, and locked-down lab machines — `install.sh` automatically falls back to a user-space venv (`~/.local/share/clipfloat/venv`) if system `PyQt5` isn't pre-installed, and `x11_bridge.py` resolves `libX11` / `libXtst` portably via `ctypes.util.find_library`.
+  - **Desktop Environments:** Auto-registers global hotkeys on **GNOME**, **Cinnamon**, **XFCE** (`xfconf-query`), and **MATE**, and prints ready-to-paste bindings for **KDE, Hyprland, Sway, i3, bspwm**.
+  - **X11 vs Wayland:** Full native feature set on **X11** (`libX11` + `libXtst`). On **Wayland**, ClipFloat runs cleanly and auto-pastes via `wtype` or `ydotool` when installed — and if neither is installed, it gracefully copies to the clipboard and shows a cursor toast (`"Copied — press Ctrl+V"`) instead of failing silently.
 - **Your GNOME Notification Tray Still Works:** Binding `Super + V` to ClipFloat removes the duplicate `<Super>v` binding from GNOME's message tray while leaving **`Super + M`** intact for notifications.
 - **Smart Terminal Pasting (`Ctrl+Shift+V` vs `Ctrl+V`):** ClipFloat checks the active window's `WM_CLASS` before pasting — terminals (`terminator`, `gnome-terminal`, `kitty`, `alacritty`, `wezterm`, `konsole`, `tilix`, `xterm`, etc.) automatically receive **`Ctrl+Shift+V`**, while browsers, Discord, VS Code, and JetBrains receive **`Ctrl+V`**. Using another terminal? Add its class name to `terminal_apps` in `~/.local/share/clipfloat/config.json`.
 - **Passwords & Privacy:** KeePassXC, 1Password, Bitwarden, Enpass, `gnome-keyring`, and password-manager MIME hints are ignored automatically. For extra safety before copying API keys or secrets from a browser/terminal, hit the **Pause (`⏸`)** button in the top bar (or add apps in **Settings → Privacy Shield**).
@@ -201,7 +221,8 @@ clipfloat --quick-dump  # Instantly dump & paste all history into the active win
 | **X11 Persistence** | Detects when the X11 selection owner window closes (`XGetSelectionOwner == None`) and immediately re-asserts your latest cached entry so your clipboard never dies. |
 | **Privacy Shield** | Automatically skips copies from **KeePassXC**, 1Password, Bitwarden, Enpass, `gnome-keyring`, or any app setting password MIME hints (`x-kde-passwordManagerHint`, `application/x-password`). Includes a 1-click **Pause** button and editable ignore list. |
 | **Zero-Tofu Icons & Emojis** | Every UI icon is an inline **vector SVG** rendered at 2x DPI via `QtSvg`. Every emoji in the Emoji tab renders as a cached **72×72 full-color Twemoji PNG** — zero missing-glyph boxes even on systems with zero emoji fonts. All kaomojis & symbols are font-charset verified. |
-| **GIFs That Actually Work** | Ships with 12 cached starter reaction GIFs, **Favorites (`★`)**, **`+` Add custom GIF URL**, **`Paste URL`** (native Discord embeds) vs **`Paste GIF`** image mode, and built-in **KLIPY v2** (Tenor replacement) & **GIPHY** live API search. |
+| **Modern Full-Bleed GIFs** | Sleek edge-to-edge rounded cover-cropped GIF cards (no black letterbox bars) with hover scrim titles, floating glass favorite pills (`★`), cyan hover rings, automatic pause when hidden (zero background CPU), 12 cached starter reaction GIFs, `+` custom GIF URLs, **`Paste: URL`** (native Discord embeds) vs **`Paste: GIF`**, and built-in **KLIPY v2** & **GIPHY** live API search. |
+| **Zero-SSH HTTPS Updates** | Check for updates and install the latest GitHub build straight from **Settings (`⚙`) → App Updates** or `clipfloat --update` — pure HTTPS (no SSH keys or `git`), syntax-verified, atomic swap with `.bak` rollback, preserving all user history & settings. |
 
 ---
 
@@ -392,19 +413,20 @@ Every single file in the project and how they connect:
 flowchart TD
     TRIG["src/trigger/clipfloat_trigger.c"] -.->|"AF_UNIX IPC"| DAEMON["daemon.py"]
     MAIN["main.py (CLI Entrypoint)"] --> DAEMON
-    MAIN --> HOTKEY["hotkey_manager.py (gsettings + autostart)"]
+    MAIN --> HOTKEY["hotkey_manager.py (GNOME/Cinnamon/XFCE/MATE + autostart)"]
+    MAIN --> UPD["updater.py (Zero-SSH GitHub HTTPS Self-Updater)"]
     MAIN --> CFG["config.py"]
 
     DAEMON --> POPUP["ui_popup.py (Fluent Popup + Shortcuts)"]
     DAEMON --> STORE["storage.py (SQLite WAL + Blobs)"]
-    DAEMON --> X11["x11_bridge.py (ctypes libX11 + libXtst)"]
+    DAEMON --> X11["x11_bridge.py (ctypes libX11 + libXtst + Wayland wtype/ydotool)"]
     DAEMON --> MEDIA["media_loader.py (Async Twemoji + GIF API)"]
     DAEMON --> HOTKEY
     DAEMON --> CFG
 
     POPUP --> CARDS["ui_cards.py (Rich Item Cards)"]
-    POPUP --> DRAWERS["ui_drawers.py (Dump / Settings / Edit / Image)"]
-    POPUP --> TABS["ui_tabs.py (Emoji / GIF / Kaomoji / Symbols)"]
+    POPUP --> DRAWERS["ui_drawers.py (Dump / Settings / Updates / Edit / Image)"]
+    POPUP --> TABS["ui_tabs.py (Emoji / Modern GIF / Kaomoji / Symbols)"]
     POPUP --> STYLES["styles.py (Fluent Dark QSS + ToggleSwitch)"]
     POPUP --> ICONS["icons.py (2x DPI Vector SVG Renderer)"]
 
@@ -413,6 +435,7 @@ flowchart TD
     CARDS --> ICONS
     DRAWERS --> ICONS
     DRAWERS --> HOTKEY
+    DRAWERS --> UPD
     TABS --> DATA["expressions_data.py (196 Emojis + Kaomojis + Symbols + GIFs)"]
     TABS --> MEDIA
     TABS --> ICONS
@@ -481,11 +504,12 @@ ClipFloat/
 │   ├── trigger/
 │   │   └── clipfloat_trigger.c   # < 1 ms C Unix-socket hotkey trigger
 │   └── clipfloat/
-│       ├── __init__.py           # App metadata & version
-│       ├── main.py               # CLI flags (--daemon, --start, --toggle, --quick-dump...)
+│       ├── __init__.py           # App metadata, version & GitHub repo slug
+│       ├── main.py               # CLI flags (--daemon, --start, --toggle, --update...)
 │       ├── daemon.py             # Background daemon, XFixes watcher, IPC, CursorToast
-│       ├── x11_bridge.py         # ctypes libX11 + libXtst engine & multi-monitor clamping
-│       ├── hotkey_manager.py     # GNOME gsettings dual-hotkey & XDG autostart helpers
+│       ├── updater.py            # Zero-SSH GitHub HTTPS update checker & atomic installer
+│       ├── x11_bridge.py         # ctypes libX11 + libXtst + Wayland wtype/ydotool bridge
+│       ├── hotkey_manager.py     # Multi-DE (GNOME/Cinnamon/XFCE/MATE) hotkey & autostart
 │       ├── config.py             # Dataclass config, atomic JSON save, XDG paths
 │       ├── storage.py            # SQLite3 WAL store, limit/quota pruner, TXT/MD/JSON export
 │       ├── classifier.py         # Code / Color / URL / File / Text classifier & Dump joiner
@@ -495,10 +519,10 @@ ClipFloat/
 │       ├── styles.py             # Windows 11 Fluent Dark QSS + animated ToggleSwitch
 │       ├── ui_popup.py           # Main floating popup, master tabs, keyboard controller
 │       ├── ui_cards.py           # Rich cards (thumbnails, color swatches, badges, hover bar)
-│       ├── ui_drawers.py         # Inline Dump All, Settings, Edit & Image Lightbox drawers
-│       └── ui_tabs.py            # Emoji, GIF, Kaomoji & Symbols master tab views
+│       ├── ui_drawers.py         # Inline Dump All, Settings + Updates, Edit & Image drawers
+│       └── ui_tabs.py            # Emoji, Modern Full-Bleed GIF, Kaomoji & Symbols tabs
 └── tests/
-    └── test_clipfloat.py         # 15 automated unit, IPC, SVG & offscreen Qt5 UI tests
+    └── test_clipfloat.py         # 17 automated unit, IPC, HTTPS updater, SVG & Qt5 UI tests
 ```
 
 ---
@@ -531,11 +555,14 @@ ClipFloat/
 clipfloat --status                     # Show live PID, total/unpinned/pinned counts & limit
 clipfloat --start                      # Launch background daemon cleanly detached
 clipfloat --stop                       # Gracefully stop background daemon
+clipfloat --restart                    # Restart background daemon cleanly
 clipfloat --toggle                     # Toggle floating popup at current mouse cursor
 clipfloat --dump                       # Open popup directly on the Dump Everything drawer
 clipfloat --quick-dump                 # Instantly dump & paste everything into active window
-clipfloat --setup-hotkey "<Super>v"    # Rebind GNOME popup hotkey
-clipfloat --setup-dump-hotkey "<Super><Alt>v"  # Rebind GNOME global instant-dump hotkey
+clipfloat --check-update               # Check GitHub over HTTPS for a newer build (no SSH)
+clipfloat --update                     # Download, verify & install latest build over HTTPS
+clipfloat --setup-hotkey "<Super>v"    # Rebind desktop popup hotkey
+clipfloat --setup-dump-hotkey "<Super><Alt>v"  # Rebind desktop global instant-dump hotkey
 clipfloat --setup-autostart            # Re-write ~/.config/autostart/clipfloat.desktop
 ```
 
@@ -580,7 +607,7 @@ Stored at `~/.local/share/clipfloat/config.json` (most options are editable live
 # Editable dev install (edits to src/ take effect on daemon restart)
 ./install.sh --dev
 
-# Run all 15 automated unit, SVG, C-trigger IPC & offscreen PyQt5 UI tests
+# Run all 17 automated unit, SVG, C-trigger IPC, HTTPS updater & offscreen PyQt5 UI tests
 QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 ```
 

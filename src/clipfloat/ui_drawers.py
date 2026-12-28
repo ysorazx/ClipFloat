@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -34,6 +35,7 @@ from .hotkey_manager import AVAILABLE_DUMP_HOTKEYS, AVAILABLE_HOTKEYS
 from .icons import svg_icon
 from .storage import ClipboardItem
 from .styles import ACCENT_TEXT, ToggleSwitch
+from .updater import UpdateCheckResult, apply_https_update, check_for_updates, read_local_version_info
 
 
 def _drawer_header(title: str, on_back: Callable[[], None]) -> QHBoxLayout:
@@ -332,17 +334,25 @@ class SettingsDrawer(QFrame):
 
     back_requested = pyqtSignal()
     config_updated = pyqtSignal()
+    gif_config_updated = pyqtSignal()
     opacity_preview = pyqtSignal(float)
     hotkey_apply_requested = pyqtSignal(str)
     dump_hotkey_apply_requested = pyqtSignal(str)
     clear_unpinned_requested = pyqtSignal()
     clear_all_requested = pyqtSignal()
+    restart_after_update_requested = pyqtSignal()
+    _update_check_done = pyqtSignal(object)
+    _update_apply_done = pyqtSignal(bool, str)
 
     def __init__(self, config: ClipFloatConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.config = config
         self._confirm_clear_all = False
         self._preset_btns: dict[int, QPushButton] = {}
+        self._pending_remote_sha = ""
+        self._update_busy = False
+        self._update_check_done.connect(self._on_update_check_done)
+        self._update_apply_done.connect(self._on_update_apply_done)
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -355,6 +365,7 @@ class SettingsDrawer(QFrame):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         container = QWidget()
+        container.setMinimumWidth(0)
         lay = QVBoxLayout(container)
         lay.setContentsMargins(0, 0, 4, 8)
         lay.setSpacing(10)
@@ -365,6 +376,8 @@ class SettingsDrawer(QFrame):
 
         self._usage_lbl = QLabel("")
         self._usage_lbl.setObjectName("MetaLabel")
+        self._usage_lbl.setWordWrap(True)
+        self._usage_lbl.setMinimumWidth(0)
         sl.addWidget(self._usage_lbl)
 
         limit_row = QHBoxLayout()
@@ -546,7 +559,41 @@ class SettingsDrawer(QFrame):
         pl.addWidget(self._ignored_edit)
         lay.addWidget(sec_priv)
 
-        # ── 7. Danger Cleanup ─────────────────────────────────────
+        # ── 7. App Updates (Zero-SSH HTTPS) ───────────────────────
+        sec_upd = self._make_section("APP UPDATES (GITHUB HTTPS)")
+        updl = sec_upd.layout()
+
+        self._upd_ver_lbl = QLabel("")
+        self._upd_ver_lbl.setObjectName("MetaLabel")
+        self._upd_ver_lbl.setWordWrap(True)
+        updl.addWidget(self._upd_ver_lbl)
+
+        self._upd_status_lbl = QLabel("Downloads directly over HTTPS — no SSH or git required.")
+        self._upd_status_lbl.setObjectName("MetaLabel")
+        self._upd_status_lbl.setWordWrap(True)
+        updl.addWidget(self._upd_status_lbl)
+
+        upd_btns = QHBoxLayout()
+        upd_btns.setSpacing(6)
+        self._check_upd_btn = QPushButton("Check for Updates")
+        self._check_upd_btn.setObjectName("SecondaryBtn")
+        self._check_upd_btn.setIcon(svg_icon("refresh", "#E5E5E5", 13))
+        self._check_upd_btn.setIconSize(QSize(13, 13))
+        self._check_upd_btn.setCursor(Qt.PointingHandCursor)
+        self._check_upd_btn.clicked.connect(self._on_check_updates_clicked)
+        upd_btns.addWidget(self._check_upd_btn, 1)
+
+        self._apply_upd_btn = QPushButton("Update Now")
+        self._apply_upd_btn.setObjectName("PrimaryBtn")
+        self._apply_upd_btn.setIcon(svg_icon("download", ACCENT_TEXT, 13))
+        self._apply_upd_btn.setIconSize(QSize(13, 13))
+        self._apply_upd_btn.setCursor(Qt.PointingHandCursor)
+        self._apply_upd_btn.clicked.connect(self._on_apply_update_clicked)
+        upd_btns.addWidget(self._apply_upd_btn, 1)
+        updl.addLayout(upd_btns)
+        lay.addWidget(sec_upd)
+
+        # ── 8. Danger Cleanup ─────────────────────────────────────
         danger_row = QHBoxLayout()
         danger_row.setSpacing(8)
         btn_unp = QPushButton("Clear Unpinned")
@@ -584,6 +631,8 @@ class SettingsDrawer(QFrame):
         row.setContentsMargins(0, 1, 0, 1)
         lbl = QLabel(label)
         lbl.setStyleSheet("font-size: 12px; color: #E4E4E4;")
+        lbl.setWordWrap(True)
+        lbl.setMinimumWidth(0)
         row.addWidget(lbl, 1)
         row.addWidget(switch, 0, Qt.AlignRight)
         return row
@@ -644,6 +693,10 @@ class SettingsDrawer(QFrame):
         self._gif_key_edit.setText(self.config.gif_api_key)
 
         self._ignored_edit.setText(", ".join(self.config.ignored_apps))
+        self._ignored_edit.setCursorPosition(0)
+        ver, sha = read_local_version_info()
+        short_sha = sha[:7] if sha else "standalone"
+        self._upd_ver_lbl.setText(f"Installed: ClipFloat v{ver} ({short_sha})")
 
     def _sync_preset_chips(self) -> None:
         for val, btn in self._preset_btns.items():
@@ -724,7 +777,69 @@ class SettingsDrawer(QFrame):
         self.config.gif_provider = str(self._gif_prov_combo.currentData())
         self.config.gif_api_key = self._gif_key_edit.text().strip()
         self.config.save()
-        self.config_updated.emit()
+        self.gif_config_updated.emit()
+
+    def _on_check_updates_clicked(self) -> None:
+        if self._update_busy:
+            return
+        self._update_busy = True
+        self._check_upd_btn.setEnabled(False)
+        self._apply_upd_btn.setEnabled(False)
+        self._upd_status_lbl.setStyleSheet("color: #B5B7BF; font-size: 11px;")
+        self._upd_status_lbl.setText("Checking GitHub for updates…")
+
+        def _worker() -> None:
+            res = check_for_updates(timeout=8.0)
+            self._update_check_done.emit(res)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_update_check_done(self, res: UpdateCheckResult) -> None:
+        self._update_busy = False
+        self._check_upd_btn.setEnabled(True)
+        self._apply_upd_btn.setEnabled(True)
+        if not res.ok:
+            self._upd_status_lbl.setStyleSheet("color: #FFA0A0; font-size: 11px;")
+            self._upd_status_lbl.setText(f"Check failed: {res.error[:64]}")
+            return
+        self._pending_remote_sha = res.remote_commit
+        short = res.remote_commit[:7]
+        if res.update_available:
+            self._upd_status_lbl.setStyleSheet("color: #60CDFF; font-size: 11px;")
+            self._upd_status_lbl.setText(f"Update available ({short}): {res.remote_message}")
+            self._apply_upd_btn.setText("Install Update")
+        else:
+            self._upd_status_lbl.setStyleSheet("color: #6CCB5F; font-size: 11px;")
+            self._upd_status_lbl.setText(f"Up to date ({short} · {res.remote_date})")
+            self._apply_upd_btn.setText("Reinstall Latest")
+
+    def _on_apply_update_clicked(self) -> None:
+        if self._update_busy:
+            return
+        self._update_busy = True
+        self._check_upd_btn.setEnabled(False)
+        self._apply_upd_btn.setEnabled(False)
+        self._upd_status_lbl.setStyleSheet("color: #60CDFF; font-size: 11px;")
+        self._upd_status_lbl.setText("Downloading & verifying latest build over HTTPS…")
+        sha = self._pending_remote_sha
+
+        def _worker() -> None:
+            ok, msg = apply_https_update(remote_commit=sha)
+            self._update_apply_done.emit(ok, msg)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_update_apply_done(self, ok: bool, msg: str) -> None:
+        self._update_busy = False
+        self._check_upd_btn.setEnabled(True)
+        self._apply_upd_btn.setEnabled(True)
+        if ok:
+            self._upd_status_lbl.setStyleSheet("color: #6CCB5F; font-size: 11px;")
+            self._upd_status_lbl.setText(f"{msg} — restarting…")
+            self.restart_after_update_requested.emit()
+        else:
+            self._upd_status_lbl.setStyleSheet("color: #FFA0A0; font-size: 11px;")
+            self._upd_status_lbl.setText(msg[:80])
 
     def _on_ignored_changed(self) -> None:
         raw = self._ignored_edit.text()

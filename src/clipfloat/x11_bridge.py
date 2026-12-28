@@ -1,19 +1,36 @@
-"""Native X11 bridge using ctypes (libX11 + libXtst).
+"""Cross-Linux desktop bridge (native X11 libX11 + libXtst, plus graceful Wayland fallbacks).
 
 Provides:
+- Session detection (X11 vs Wayland)
 - Active window & WM_CLASS inspection (for terminal-aware paste & privacy shield)
 - Clipboard selection owner inspection (for KeePassXC / password-manager exclusion)
 - Global mouse cursor coordinates
 - Safe EWMH window activation / focus restore
-- Layout-aware synthetic Ctrl+V / Ctrl+Shift+V paste via libXtst
+- Layout-aware synthetic Ctrl+V / Ctrl+Shift+V paste (XTest on X11; wtype/ydotool on Wayland)
 - Smart multi-monitor popup position clamping
 """
 
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
+import os
+import shutil
+import subprocess
 import time
-from ctypes import POINTER, Structure, byref, c_char, c_char_p, c_int, c_long, c_ubyte, c_uint, c_ulong, c_void_p
+from ctypes import (
+    POINTER,
+    Structure,
+    byref,
+    c_char,
+    c_char_p,
+    c_int,
+    c_long,
+    c_ubyte,
+    c_uint,
+    c_ulong,
+    c_void_p,
+)
 from pathlib import Path
 from typing import Iterable, Optional, Tuple
 
@@ -47,6 +64,16 @@ _MODIFIER_KEYSYMS = (
     XK_Shift_L,
     XK_Shift_R,
 )
+
+
+def detect_session_type() -> str:
+    """Return 'wayland' or 'x11' based on standard Linux desktop env vars."""
+    sess = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
+    if sess in ("wayland", "x11"):
+        return sess
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    return "x11"
 
 
 class _XClientMessageEvent(Structure):
@@ -97,17 +124,14 @@ def compute_popup_position(
     left_limit = screen_x + margin
     top_limit = screen_y + margin
 
-    # Flip horizontally if overflowing right edge
     if x + popup_w > right_limit:
         flipped_x = cursor_x - popup_w - offset
         x = flipped_x if flipped_x >= left_limit else right_limit - popup_w
 
-    # Flip vertically if overflowing bottom edge
     if y + popup_h > bottom_limit:
         flipped_y = cursor_y - popup_h - offset
         y = flipped_y if flipped_y >= top_limit else bottom_limit - popup_h
 
-    # Final hard clamp so popup never clips on tiny screens
     x = max(left_limit, min(x, max(left_limit, right_limit - popup_w)))
     y = max(top_limit, min(y, max(top_limit, bottom_limit - popup_h)))
     return int(x), int(y)
@@ -126,23 +150,49 @@ def is_matching_app(wm_class: str, app_list: Iterable[str]) -> bool:
     return False
 
 
+def _load_shared_lib(preferred_soname: str, short_name: str) -> Optional[ctypes.CDLL]:
+    """Load a shared library portably across Debian/Ubuntu/Fedora/Arch/NixOS/Alpine."""
+    for candidate in (preferred_soname, ctypes.util.find_library(short_name)):
+        if not candidate:
+            continue
+        try:
+            return ctypes.CDLL(candidate)
+        except OSError:
+            continue
+    return None
+
+
 class X11Bridge:
-    """Wrapper around libX11 & libXtst for X11 window/clipboard/paste operations."""
+    """Native X11 bridge (libX11 + libXtst) with graceful Wayland tool fallbacks."""
 
     def __init__(self) -> None:
+        self.session_type = detect_session_type()
         self.available = False
         self._x11 = None
         self._xtst = None
         self._dpy: Optional[int] = None
         self._root: int = 0
         self._atoms: dict[str, int] = {}
-        self._init_libs()
+        self._wtype = shutil.which("wtype")
+        self._ydotool = shutil.which("ydotool")
+        if self.session_type == "x11" or os.environ.get("DISPLAY"):
+            self._init_libs()
+
+    @property
+    def is_wayland(self) -> bool:
+        return self.session_type == "wayland"
+
+    def can_auto_paste(self) -> bool:
+        if not self.is_wayland and self.available:
+            return True
+        if self.is_wayland:
+            return bool(self._wtype or self._ydotool)
+        return False
 
     def _init_libs(self) -> None:
-        try:
-            x11 = ctypes.CDLL("libX11.so.6")
-            xtst = ctypes.CDLL("libXtst.so.6")
-        except OSError:
+        x11 = _load_shared_lib("libX11.so.6", "X11")
+        xtst = _load_shared_lib("libXtst.so.6", "Xtst")
+        if not x11 or not xtst:
             return
 
         x11.XOpenDisplay.argtypes = [c_char_p]
@@ -275,7 +325,6 @@ class X11Bridge:
             elif fmt == 16:
                 byte_len = count * 2
             elif fmt == 32:
-                # Xlib uses sizeof(long) bytes per 32-bit format item on 64-bit Linux!
                 byte_len = count * ctypes.sizeof(c_ulong)
             else:
                 byte_len = 0
@@ -285,7 +334,7 @@ class X11Bridge:
             self._x11.XFree(prop_ptr)
 
     def get_pointer_pos(self) -> Optional[Tuple[int, int]]:
-        if not self.available:
+        if not self.available or self.is_wayland:
             return None
         root_ret = c_ulong(0)
         child_ret = c_ulong(0)
@@ -310,7 +359,7 @@ class X11Bridge:
         return int(rx.value), int(ry.value)
 
     def get_active_window(self) -> int:
-        if not self.available:
+        if not self.available or self.is_wayland:
             return 0
         _, fmt, data = self._get_property(self._root, "_NET_ACTIVE_WINDOW", XA_WINDOW)
         if fmt == 32 and len(data) >= ctypes.sizeof(c_ulong):
@@ -319,7 +368,7 @@ class X11Bridge:
 
     def get_window_wm_class(self, win: int) -> str:
         """Return WM_CLASS (or /proc/<pid>/comm fallback) for a window, walking up parent chain."""
-        if not self.available or not win:
+        if not self.available or not win or self.is_wayland:
             return ""
         cur = win
         for _ in range(8):
@@ -340,7 +389,6 @@ class X11Bridge:
                     except OSError:
                         pass
 
-            # Walk up parent window
             root_ret = c_ulong(0)
             parent_ret = c_ulong(0)
             children_ptr = POINTER(c_ulong)()
@@ -362,7 +410,7 @@ class X11Bridge:
         return ""
 
     def get_clipboard_owner_class(self) -> str:
-        if not self.available:
+        if not self.available or self.is_wayland:
             return ""
         owner = int(self._x11.XGetSelectionOwner(self._dpy, self._atoms["CLIPBOARD"]))
         if not owner:
@@ -370,13 +418,13 @@ class X11Bridge:
         return self.get_window_wm_class(owner)
 
     def get_clipboard_owner_window(self) -> int:
-        if not self.available:
+        if not self.available or self.is_wayland:
             return 0
         return int(self._x11.XGetSelectionOwner(self._dpy, self._atoms["CLIPBOARD"]))
 
     def activate_window(self, win: int) -> bool:
-        """Send EWMH _NET_ACTIVE_WINDOW client message to reliably focus a window on GNOME X11."""
-        if not self.available or not win:
+        """Send EWMH _NET_ACTIVE_WINDOW client message to reliably focus a window on X11."""
+        if not self.available or not win or self.is_wayland:
             return False
         ev = _XClientMessageEvent()
         ev.type = CLIENT_MESSAGE
@@ -385,7 +433,7 @@ class X11Bridge:
         ev.window = win
         ev.message_type = self._atoms["_NET_ACTIVE_WINDOW"]
         ev.format = 32
-        ev.data[0] = 1  # application request
+        ev.data[0] = 1
         ev.data[1] = CURRENT_TIME
         ev.data[2] = 0
         ev.data[3] = 0
@@ -410,8 +458,36 @@ class X11Bridge:
                     self._xtst.XTestFakeKeyEvent(self._dpy, kc, 0, 0)
         self._x11.XFlush(self._dpy)
 
+    def _send_wayland_paste(self, is_terminal: bool = False) -> bool:
+        try:
+            if self._wtype:
+                cmd = (
+                    [self._wtype, "-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"]
+                    if is_terminal
+                    else [self._wtype, "-M", "ctrl", "-k", "v", "-m", "ctrl"]
+                )
+                res = subprocess.run(cmd, timeout=2, check=False, capture_output=True)
+                return res.returncode == 0
+            if self._ydotool:
+                # Linux input event codes: 29=KEY_LEFTCTRL, 42=KEY_LEFTSHIFT, 47=KEY_V
+                seq = (
+                    ["29:1", "42:1", "47:1", "47:0", "42:0", "29:0"]
+                    if is_terminal
+                    else ["29:1", "47:1", "47:0", "29:0"]
+                )
+                res = subprocess.run(
+                    [self._ydotool, "key", *seq], timeout=2, check=False, capture_output=True
+                )
+                return res.returncode == 0
+        except Exception:
+            return False
+        return False
+
     def send_paste_shortcut(self, is_terminal: bool = False) -> bool:
-        """Synthesize Ctrl+V (or Ctrl+Shift+V for terminals) via XTest."""
+        """Synthesize Ctrl+V (or Ctrl+Shift+V for terminals) on X11 or Wayland."""
+        if self.is_wayland:
+            return self._send_wayland_paste(is_terminal=is_terminal)
+
         if not self.available:
             return False
         ctrl_kc = int(self._x11.XKeysymToKeycode(self._dpy, XK_Control_L))

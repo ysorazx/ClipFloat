@@ -16,6 +16,7 @@ from .hotkey_manager import (
     register_dump_hotkey,
     register_gnome_hotkey,
 )
+from .updater import apply_https_update, check_for_updates
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,6 +38,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--status", action="store_true", help="Show daemon status")
     parser.add_argument("--stop", action="store_true", help="Stop running daemon")
+    parser.add_argument("--restart", action="store_true", help="Restart running daemon cleanly")
+    parser.add_argument(
+        "--check-update",
+        action="store_true",
+        help="Check GitHub (HTTPS, no SSH) for a newer ClipFloat version",
+    )
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="Download and install the latest ClipFloat over HTTPS and restart daemon",
+    )
     parser.add_argument(
         "--setup-hotkey",
         metavar="BINDING",
@@ -98,6 +110,37 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print("stopped")
         return 1
+
+    if args.check_update:
+        res = check_for_updates()
+        if not res.ok:
+            print(f"Update check failed: {res.error}")
+            return 1
+        local_s = res.local_commit[:7] if res.local_commit else "unknown"
+        remote_s = res.remote_commit[:7]
+        if res.update_available:
+            print(f"Update available! Local: v{res.local_version} ({local_s}) -> Remote: {remote_s} ({res.remote_message})")
+        else:
+            print(f"Up to date: v{res.local_version} ({remote_s})")
+        return 0
+
+    if args.update:
+        print("Downloading & verifying latest ClipFloat over HTTPS...")
+        ok, msg = apply_https_update()
+        print(msg)
+        if not ok:
+            return 1
+        send_ipc_command("stop", timeout=0.5)
+        time.sleep(0.3)
+        args.start = True
+
+    if args.restart:
+        send_ipc_command("stop", timeout=0.5)
+        for _ in range(25):
+            if send_ipc_command("status", timeout=0.15) is None:
+                break
+            time.sleep(0.1)
+        args.start = True
 
     if args.stop:
         resp = send_ipc_command("stop")

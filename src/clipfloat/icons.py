@@ -138,6 +138,12 @@ _SVG_PATHS: Dict[str, str] = {
         '<path d="M6.5 12h11"/>'
         '<path d="M9.5 17.5h11"/>'
     ),
+    "refresh": (
+        '<path d="M20 11a8 8 0 0 0-14.5-4.5"/>'
+        '<polyline points="4 3.5 5.5 7.5 9.5 6.5"/>'
+        '<path d="M4 13a8 8 0 0 0 14.5 4.5"/>'
+        '<polyline points="20 20.5 18.5 16.5 14.5 17.5"/>'
+    ),
 }
 
 

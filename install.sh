@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ClipFloat — Zero-sudo, clone-anywhere user-space installer for Linux X11.
+# ClipFloat — Zero-sudo, cross-distro user-space installer for Linux (X11 & Wayland).
 #
 # Usage:
 #   ./install.sh            Standalone install into ~/.local/share/clipfloat/app
@@ -12,6 +12,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/clipfloat"
 APP_DIR="${DATA_DIR}/app"
+VENV_DIR="${DATA_DIR}/venv"
 BIN_DIR="${HOME}/.local/bin"
 AUTOSTART_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/autostart"
 
@@ -35,10 +36,14 @@ for arg in "$@"; do
     esac
 done
 
-# ── 1. Locate a Python 3 interpreter that has PyQt5 installed ────────────────
-find_python() {
+# ── 1. Locate a Python 3 interpreter with PyQt5 (or bootstrap zero-sudo venv) ─
+find_python_with_pyqt5() {
     local cand
-    for cand in /usr/bin/python3 "$(command -v python3 2>/dev/null || true)" /usr/local/bin/python3; do
+    for cand in \
+        /usr/bin/python3 \
+        "${VENV_DIR}/bin/python3" \
+        "$(command -v python3 2>/dev/null || true)" \
+        /usr/local/bin/python3; do
         [ -n "${cand}" ] && [ -x "${cand}" ] || continue
         if "${cand}" -c 'import PyQt5.QtWidgets, PyQt5.QtSvg, PyQt5.QtNetwork, sqlite3' >/dev/null 2>&1; then
             echo "${cand}"
@@ -48,12 +53,24 @@ find_python() {
     return 1
 }
 
-if ! PYTHON_BIN="$(find_python)"; then
+if ! PYTHON_BIN="$(find_python_with_pyqt5)"; then
+    BASE_PY="$(command -v python3 2>/dev/null || true)"
+    if [ -n "${BASE_PY}" ] && "${BASE_PY}" -m venv "${VENV_DIR}" >/dev/null 2>&1; then
+        echo "[0/6] System PyQt5 not found — installing PyQt5 into user-space venv (${VENV_DIR}, no sudo)..."
+        if "${VENV_DIR}/bin/pip" install --quiet --upgrade pip && \
+           "${VENV_DIR}/bin/pip" install --quiet PyQt5; then
+            PYTHON_BIN="${VENV_DIR}/bin/python3"
+        fi
+    fi
+fi
+
+if [ -z "${PYTHON_BIN:-}" ] || ! "${PYTHON_BIN}" -c 'import PyQt5.QtWidgets, PyQt5.QtSvg, PyQt5.QtNetwork, sqlite3' >/dev/null 2>&1; then
     echo "Error: Python 3 with PyQt5 (QtWidgets, QtSvg, QtNetwork) is required." >&2
-    echo "Install it on Debian/Ubuntu:  sudo apt install python3-pyqt5 python3-pyqt5.qtsvg" >&2
-    echo "Install it on Fedora:         sudo dnf install python3-qt5" >&2
-    echo "Install it on Arch:           sudo pacman -S python-pyqt5" >&2
-    echo "Or in user space via pip:     pip3 install --user PyQt5" >&2
+    echo "Zero-sudo pip option : pip3 install --user PyQt5" >&2
+    echo "Debian / Ubuntu      : sudo apt install python3-pyqt5 python3-pyqt5.qtsvg" >&2
+    echo "Fedora               : sudo dnf install python3-qt5" >&2
+    echo "Arch / Manjaro       : sudo pacman -S python-pyqt5" >&2
+    echo "openSUSE             : sudo zypper install python3-qt5" >&2
     exit 1
 fi
 
@@ -86,6 +103,18 @@ else
     SRC_ROOT="${APP_DIR}"
 fi
 
+# Record installed version + git commit SHA for HTTPS self-updater
+GIT_SHA=""
+if [ -d "${PROJECT_DIR}/.git" ] && command -v git >/dev/null 2>&1; then
+    GIT_SHA="$(git -C "${PROJECT_DIR}" rev-parse HEAD 2>/dev/null || true)"
+fi
+PYTHONPATH="${SRC_ROOT}" "${PYTHON_BIN}" -c '
+from clipfloat import __version__
+from clipfloat.updater import write_local_version_info
+import sys
+write_local_version_info(__version__, sys.argv[1])
+' "${GIT_SHA}" >/dev/null 2>&1 || true
+
 # ── 4. Compile ultra-fast (<1 ms) C socket trigger (or Python fallback) ──────
 if [ -n "${CC_BIN}" ]; then
     echo "[2/6] Compiling instant C hotkey trigger (${CC_BIN})..."
@@ -109,19 +138,13 @@ exec "${PYTHON_BIN}" -m clipfloat.main "\$@"
 EOF
 chmod +x "${BIN_DIR}/clipfloat"
 
-# ── 6. Autostart + Global Hotkeys ────────────────────────────────────────────
+# ── 6. Autostart + Multi-DE Global Hotkeys ───────────────────────────────────
 echo "[4/6] Writing login autostart entry at ${AUTOSTART_DIR}/clipfloat.desktop..."
 "${BIN_DIR}/clipfloat" --setup-autostart
 
 echo "[5/6] Registering global hotkeys (Win+V popup & Win+Alt+V instant dump)..."
-if command -v gsettings >/dev/null 2>&1; then
-    "${BIN_DIR}/clipfloat" --setup-hotkey || echo "  Note: Could not bind popup hotkey via gsettings."
-    "${BIN_DIR}/clipfloat" --setup-dump-hotkey || echo "  Note: Could not bind dump hotkey via gsettings."
-else
-    echo "  Non-GNOME desktop detected — bind these shortcuts in your WM/DE settings:"
-    echo "    Popup at mouse : ${BIN_DIR}/clipfloat-trigger toggle"
-    echo "    Instant dump   : ${BIN_DIR}/clipfloat-trigger quick-dump"
-fi
+"${BIN_DIR}/clipfloat" --setup-hotkey || true
+"${BIN_DIR}/clipfloat" --setup-dump-hotkey || true
 
 # ── 7. Pre-warm Twemoji & starter GIF cache (best-effort, non-fatal offline) ─
 if [ "${WARM_CACHE}" -eq 1 ] && [ -f "${PROJECT_DIR}/scripts/warm_cache.py" ]; then
@@ -133,7 +156,7 @@ else
 fi
 
 # ── 8. Launch background daemon immediately ──────────────────────────────────
-if [ "${START_DAEMON}" -eq 1 ] && [ -n "${DISPLAY:-}" ]; then
+if [ "${START_DAEMON}" -eq 1 ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
     echo "Starting ClipFloat background daemon..."
     "${BIN_DIR}/clipfloat" --start || echo "  Note: Run 'clipfloat --start' from your desktop session."
 fi
@@ -143,6 +166,7 @@ echo "ClipFloat installed successfully!"
 echo "  Open at mouse cursor : Super + V  (Win + V)"
 echo "  Instant Dump Anywhere: Super + Alt + V  (Win + Alt + V)"
 echo "  Autostart            : ${AUTOSTART_DIR}/clipfloat.desktop"
+echo "  Check for updates    : Settings -> App Updates  or  clipfloat --update"
 echo "  CLI                  : ${BIN_DIR}/clipfloat --status"
 
 case ":${PATH}:" in

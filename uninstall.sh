@@ -23,7 +23,7 @@ unregister_gnome_hotkey()
 ' >/dev/null 2>&1 || true
 fi
 
-rm -rf "${APP_DIR}"
+rm -rf "${APP_DIR}" "${DATA_DIR}/venv"
 rm -f "${BIN_DIR}/clipfloat" "${BIN_DIR}/clipfloat-trigger" "${AUTOSTART_FILE}"
 echo "Removed ClipFloat binaries, app files, hotkeys, and autostart entry."
 

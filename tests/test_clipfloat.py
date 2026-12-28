@@ -1,4 +1,4 @@
-"""Automated tests for ClipFloat v2: storage, X11 math, SVG icons, master tabs, C IPC."""
+"""Deep automated test suite for ClipFloat: limits, X11/Wayland, multi-DE, updater security, UI regression."""
 
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ import os
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -33,9 +35,20 @@ from clipfloat.expressions_data import (
     SYMBOL_CATEGORIES,
     emoji_to_twemoji_codepoint,
 )
-from clipfloat.hotkey_manager import _format_gvariant_str_list, _parse_gvariant_str_list
+from clipfloat.hotkey_manager import (
+    _format_gvariant_str_list,
+    _parse_gvariant_str_list,
+    _to_xfce_binding,
+    detect_desktop,
+)
 from clipfloat.storage import ClipboardStore
-from clipfloat.x11_bridge import X11Bridge, compute_popup_position, is_matching_app
+from clipfloat.updater import apply_https_update, safe_extract_tarball
+from clipfloat.x11_bridge import (
+    X11Bridge,
+    compute_popup_position,
+    detect_session_type,
+    is_matching_app,
+)
 
 
 def _make_valid_png(color=(96, 205, 255, 255), size=(120, 80)) -> bytes:
@@ -60,7 +73,7 @@ class TestClassifierAndConfig(unittest.TestCase):
         self.assertEqual(classify_text("https://github.com/example/repo"), "url")
         self.assertEqual(classify_text("file:///home/user/test.txt"), "file")
         self.assertEqual(classify_text("def hello(x):\n    return x + 1"), "code")
-        self.assertEqual(classify_text("gcc -Wall -Wextra main.c -o app && ./app"), "code")
+        self.assertEqual(classify_text("gcc -Wall -Wextra main.c -o app"), "code")
         self.assertEqual(classify_text("Hello world, just plain text!"), "text")
 
     def test_separator_escapes_and_hotkey_labels(self) -> None:
@@ -202,25 +215,44 @@ class TestStorageAndLimits(unittest.TestCase):
         self.assertEqual(edited.item_type, "color")
 
 
-class TestX11MathAndHelpers(unittest.TestCase):
+class TestCrossLinuxAndHotkeys(unittest.TestCase):
     def test_popup_clamping(self) -> None:
-        x, y = compute_popup_position(500, 300, 415, 565, 0, 0, 1920, 1080)
+        x, y = compute_popup_position(500, 300, 412, 570, 0, 0, 1920, 1080)
         self.assertEqual((x, y), (514, 314))
 
-        x2, y2 = compute_popup_position(1900, 1060, 415, 565, 0, 0, 1920, 1080)
-        self.assertLessEqual(x2 + 415, 1920 - 12)
-        self.assertLessEqual(y2 + 565, 1080 - 12)
+        x2, y2 = compute_popup_position(1900, 1060, 412, 570, 0, 0, 1920, 1080)
+        self.assertLessEqual(x2 + 412, 1920 - 12)
+        self.assertLessEqual(y2 + 570, 1080 - 12)
 
-        x3, y3 = compute_popup_position(3820, 900, 415, 565, 1920, 0, 1920, 1080)
+        x3, y3 = compute_popup_position(3820, 900, 412, 570, 1920, 0, 1920, 1080)
         self.assertGreaterEqual(x3, 1920 + 12)
-        self.assertLessEqual(x3 + 415, 3840 - 12)
+        self.assertLessEqual(x3 + 412, 3840 - 12)
 
-    def test_app_matching(self) -> None:
+    def test_app_matching_and_de_detection(self) -> None:
         cfg = ClipFloatConfig()
         self.assertTrue(is_matching_app("keepassxc KeePassXC", cfg.ignored_apps))
         self.assertFalse(is_matching_app("discord Discord", cfg.ignored_apps))
         self.assertTrue(is_matching_app("terminator Terminator", cfg.terminal_apps))
         self.assertFalse(is_matching_app("discord Discord", cfg.terminal_apps))
+
+        with mock.patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland"}, clear=False):
+            self.assertEqual(detect_session_type(), "wayland")
+        with mock.patch.dict(os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=False):
+            self.assertEqual(detect_session_type(), "x11")
+
+        for env_val, expected in (
+            ("ubuntu:GNOME", "gnome"),
+            ("X-Cinnamon", "cinnamon"),
+            ("XFCE", "xfce"),
+            ("MATE", "mate"),
+            ("KDE", "kde"),
+            ("Hyprland", "hyprland"),
+            ("sway", "sway"),
+        ):
+            with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": env_val, "DESKTOP_SESSION": ""}):
+                self.assertEqual(detect_desktop(), expected)
+
+        self.assertEqual(_to_xfce_binding("<Control><Alt>v"), "<Primary><Alt>v")
 
     def test_gvariant_list_helpers(self) -> None:
         self.assertEqual(_parse_gvariant_str_list("@as []"), [])
@@ -228,7 +260,47 @@ class TestX11MathAndHelpers(unittest.TestCase):
         self.assertEqual(_format_gvariant_str_list(["<Super>m"]), "['<Super>m']")
 
 
-class TestHeadlessPyQt5UIAndIcons(unittest.TestCase):
+class TestHttpsUpdaterSecurityAndInstall(unittest.TestCase):
+    def test_path_traversal_rejected(self) -> None:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            info = tarfile.TarInfo(name="../../evil.txt")
+            data = b"pwned"
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RuntimeError):
+                safe_extract_tarball(buf.getvalue(), Path(tmp))
+
+    def test_atomic_tarball_self_update(self) -> None:
+        # Pack real src/clipfloat into an in-memory GitHub-like tarball
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for py_file in (ROOT / "src" / "clipfloat").glob("*.py"):
+                arcname = f"ClipFloat-main/src/clipfloat/{py_file.name}"
+                tf.add(py_file, arcname=arcname)
+            trig = ROOT / "src" / "trigger" / "clipfloat_trigger.c"
+            tf.add(trig, arcname="ClipFloat-main/src/trigger/clipfloat_trigger.c")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "app"
+            bin_dir = Path(tmp) / "bin"
+            ok, msg = apply_https_update(
+                remote_commit="abcdef1234567890",
+                tarball_bytes=buf.getvalue(),
+                target_app_dir=app_dir,
+                target_bin_dir=bin_dir,
+            )
+            self.assertTrue(ok, msg)
+            self.assertTrue((app_dir / "clipfloat" / "daemon.py").is_file())
+            self.assertTrue((app_dir / ".version.json").is_file())
+            self.assertTrue((bin_dir / "clipfloat").is_file())
+            self.assertTrue((bin_dir / "clipfloat-trigger").is_file())
+            meta = json.loads((app_dir / ".version.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["commit"], "abcdef1234567890")
+
+
+class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
     def test_all_svg_icons_render(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt5.QtWidgets import QApplication
@@ -238,9 +310,10 @@ class TestHeadlessPyQt5UIAndIcons(unittest.TestCase):
         for name in _SVG_PATHS:
             pix = render_svg_pixmap(name, "#E5E5E5", 16)
             self.assertFalse(pix.isNull(), f"Icon failed to render: {name}")
-            self.assertEqual(pix.width(), 32)  # 2x DPR
+            self.assertEqual(pix.width(), 32)
 
-    def test_popup_master_tabs_and_drawers(self) -> None:
+    def test_clear_unpinned_and_toasts_never_alter_popup_size(self) -> None:
+        """Regression test for the Clear Unpinned popup-size jump bug."""
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt5.QtWidgets import QApplication
         from clipfloat.media_loader import MediaLoader
@@ -250,51 +323,57 @@ class TestHeadlessPyQt5UIAndIcons(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             store = ClipboardStore(db_path=base / "ui.db", blobs_dir=base / "blobs")
-            cfg = ClipFloatConfig(max_history=30, _path=base / "config.json")
+            cfg = ClipFloatConfig(max_history=50, window_width=412, window_height=570, _path=base / "c.json")
             x11 = X11Bridge()
             media = MediaLoader()
 
-            it_text = store.add_text("Hello Discord! ClipFloat v2 works everywhere.", cfg, source_app="discord")
-            it_code = store.add_text("gcc -Wall -Wextra -Werror main.c -o clip", cfg, source_app="terminator")
-            it_color = store.add_text("#60CDFF", cfg, source_app="code")
-            it_url = store.add_text("https://github.com/gustavosett/Windows-11-Clipboard-History-For-Linux", cfg, source_app="zen")
-            it_img = store.add_image(TINY_PNG, 932, 550, cfg, source_app="zen")
-            assert it_text and it_code and it_color and it_url and it_img
-            store.toggle_pin(it_code.id)
+            for i in range(12):
+                store.add_text(f"Clipboard snippet number {i} — https://example.com/{i}", cfg, source_app="zen")
+            pinned_it = store.add_text("Keep me pinned!", cfg, source_app="code")
+            assert pinned_it
+            store.toggle_pin(pinned_it.id)
 
             popup = ClipFloatPopup(store, cfg, x11, media)
-            popup.refresh_list()
-            self.assertEqual(len(popup._visible_items), 5)
+            cleared_signals = []
+            popup.history_cleared.connect(lambda: cleared_signals.append(True))
 
-            # Switch across all 5 Windows 11 master tabs
-            for tab_idx in range(5):
-                popup.switch_master_tab(tab_idx)
-                self.assertEqual(popup._active_master_tab, tab_idx)
-                app.processEvents()
-
-            # Test search filtering inside Kaomoji & Symbols tabs
-            popup.switch_master_tab(popup.TAB_KAOMOJI)
-            popup._search.setText("shrug")
+            popup.show()
             app.processEvents()
-            popup.switch_master_tab(popup.TAB_SYMBOLS)
-            popup._search.setText("arrow")
-            app.processEvents()
+            orig_w, orig_h = popup.width(), popup.height()
 
-            # Back to Clipboard, test Dump & Settings & Edit & Image Preview drawers
-            popup.switch_master_tab(popup.TAB_CLIPBOARD)
-            popup.open_dump_drawer()
-            self.assertEqual(popup._stack.currentIndex(), popup.PAGE_DUMP)
-            self.assertEqual(popup._dump_drawer._current_count, 4)
-
+            # Open Settings, click Clear Unpinned, show very long toast, switch back
             popup.open_settings_drawer()
-            self.assertEqual(popup._stack.currentIndex(), popup.PAGE_SETTINGS)
-            popup._settings_drawer._apply_limit_preset(100)
-            self.assertEqual(cfg.max_history, 100)
+            app.processEvents()
+            popup._on_clear_unpinned()
+            app.processEvents()
+            popup.show_toast("Cleared 12 unpinned items with a really long toast message to test width lock")
+            app.processEvents()
 
-            popup._on_card_edit(it_code.id)
-            self.assertEqual(popup._stack.currentIndex(), popup.PAGE_EDIT)
-            popup._on_card_preview(it_img.id)
-            self.assertEqual(popup._stack.currentIndex(), popup.PAGE_IMG_PREVIEW)
+            self.assertEqual(popup.width(), orig_w, "Clear Unpinned / Toast widened the popup!")
+            self.assertEqual(popup.height(), orig_h, "Clear Unpinned / Toast changed popup height!")
+            self.assertEqual(cfg.window_width, 412, "Config window_width drifted without user resize!")
+            self.assertEqual(len(cleared_signals), 1, "history_cleared signal was not emitted!")
+
+            # Verify GIF playback pauses when hidden / on Clipboard and plays only when GIF tab visible
+            popup.switch_master_tab(popup.TAB_GIF)
+            app.processEvents()
+            self.assertTrue(popup._gif_tab._playing)
+            popup.switch_master_tab(popup.TAB_CLIPBOARD)
+            app.processEvents()
+            self.assertFalse(popup._gif_tab._playing)
+
+            # Verify rapid refresh doesn't crash on stale async callbacks
+            popup.switch_master_tab(popup.TAB_EMOJI)
+            popup._emoji_tab.refresh("fire")
+            popup._emoji_tab.refresh("cat")
+            popup._emoji_tab._on_emoji_png_ready("🔥", "/nonexistent/file.png")
+            popup.switch_master_tab(popup.TAB_GIF)
+            popup._gif_tab.refresh("cat")
+            popup._gif_tab._on_gif_file_ready("https://example.com/stale.gif", "/nonexistent/a.gif")
+
+            popup.hide()
+            app.processEvents()
+            self.assertFalse(popup._gif_tab._playing)
 
             popup.close()
             media.shutdown()

@@ -30,6 +30,7 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizeGrip,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -58,7 +59,7 @@ class _MasterTabButton(QPushButton):
         self.setToolTip(tooltip)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setFixedSize(44, 36)
+        self.setFixedSize(40, 36)
         self.setIconSize(QSize(19, 19))
         self.set_active(False)
 
@@ -150,6 +151,8 @@ class ClipFloatPopup(QWidget):
     pause_toggled = pyqtSignal(bool)
     hotkey_apply_requested = pyqtSignal(str)
     dump_hotkey_apply_requested = pyqtSignal(str)
+    history_cleared = pyqtSignal()
+    restart_requested = pyqtSignal()
 
     SHADOW_MARGIN = 14
 
@@ -190,6 +193,8 @@ class ClipFloatPopup(QWidget):
         self.keep_open = False
         self.paused = False
         self._modal_open = False
+        self._user_resizing = False
+        self._size_grip = None
         self._shown_at = 0.0
         self._drag_offset: Optional[QPoint] = None
 
@@ -245,7 +250,7 @@ class ClipFloatPopup(QWidget):
         self._header_frame.setCursor(Qt.OpenHandCursor)
         hdr = QHBoxLayout(self._header_frame)
         hdr.setContentsMargins(0, 0, 0, 0)
-        hdr.setSpacing(3)
+        hdr.setSpacing(2)
 
         grip = QLabel()
         grip.setPixmap(render_svg_pixmap("grip", "#787B86", 15))
@@ -426,6 +431,7 @@ class ClipFloatPopup(QWidget):
         self._settings_drawer = SettingsDrawer(self.config)
         self._settings_drawer.back_requested.connect(self._show_main_page)
         self._settings_drawer.config_updated.connect(self._on_settings_updated)
+        self._settings_drawer.gif_config_updated.connect(self._gif_tab.refresh)
         self._settings_drawer.opacity_preview.connect(self._surface.set_surface_opacity)
         self._settings_drawer.hotkey_apply_requested.connect(self.hotkey_apply_requested.emit)
         self._settings_drawer.dump_hotkey_apply_requested.connect(
@@ -433,6 +439,7 @@ class ClipFloatPopup(QWidget):
         )
         self._settings_drawer.clear_unpinned_requested.connect(self._on_clear_unpinned)
         self._settings_drawer.clear_all_requested.connect(self._on_clear_all)
+        self._settings_drawer.restart_after_update_requested.connect(self.restart_requested.emit)
         self._stack.addWidget(self._settings_drawer)
 
         # Page 3: Edit Drawer
@@ -449,30 +456,36 @@ class ClipFloatPopup(QWidget):
         self._img_drawer.save_image_requested.connect(self._on_save_single_image)
         self._stack.addWidget(self._img_drawer)
 
-        # ── Footer Bar ────────────────────────────────────────────
+        # ── Footer Bar (fixed-width safe: toast replaces right hint, never widens window!) ─
         footer_row = QHBoxLayout()
         footer_row.setContentsMargins(2, 6, 0, 0)
         footer_row.setSpacing(6)
 
         self._footer_lbl = QLabel("0 / 50")
         self._footer_lbl.setObjectName("FooterLabel")
-        footer_row.addWidget(self._footer_lbl)
+        self._footer_lbl.setMinimumWidth(0)
+        footer_row.addWidget(self._footer_lbl, 0)
 
         self._toast_lbl = QLabel("")
         self._toast_lbl.setObjectName("ToastLabel")
+        self._toast_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._toast_lbl.setMinimumWidth(0)
+        self._toast_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._toast_lbl.setVisible(False)
-        footer_row.addWidget(self._toast_lbl)
-
-        footer_row.addStretch(1)
+        footer_row.addWidget(self._toast_lbl, 1)
 
         self._hint_lbl = QLabel("")
         self._hint_lbl.setObjectName("MetaLabel")
-        footer_row.addWidget(self._hint_lbl)
+        self._hint_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._hint_lbl.setMinimumWidth(0)
+        self._hint_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        footer_row.addWidget(self._hint_lbl, 1)
 
-        grip_resize = QSizeGrip(self)
-        grip_resize.setFixedSize(12, 12)
-        grip_resize.setStyleSheet("background: transparent;")
-        footer_row.addWidget(grip_resize, 0, Qt.AlignBottom | Qt.AlignRight)
+        self._size_grip = QSizeGrip(self)
+        self._size_grip.setFixedSize(12, 12)
+        self._size_grip.setStyleSheet("background: transparent;")
+        self._size_grip.installEventFilter(self)
+        footer_row.addWidget(self._size_grip, 0, Qt.AlignBottom | Qt.AlignRight)
 
         surf_lay.addLayout(footer_row)
 
@@ -529,7 +542,16 @@ class ClipFloatPopup(QWidget):
             self._symbols_tab.refresh("")
             self._footer_lbl.setText("Symbols")
 
+        self._sync_gif_playback()
         self._search.setFocus()
+
+    def _sync_gif_playback(self) -> None:
+        gif_visible = (
+            self.isVisible()
+            and self._stack.currentIndex() == self.PAGE_MAIN
+            and self._active_master_tab == self.TAB_GIF
+        )
+        self._gif_tab.set_animations_active(gif_visible)
 
     def _sync_master_tabs(self) -> None:
         for idx, btn in self._master_btns.items():
@@ -573,8 +595,8 @@ class ClipFloatPopup(QWidget):
 
         screen = QApplication.screenAt(QPoint(cx, cy)) or QApplication.primaryScreen()
         avail = screen.availableGeometry()
-        vis_w = self.width() - self.SHADOW_MARGIN * 2
-        vis_h = self.height() - self.SHADOW_MARGIN * 2
+        vis_w = self.config.window_width
+        vis_h = self.config.window_height
 
         tx, ty = compute_popup_position(
             cursor_x=cx,
@@ -590,6 +612,10 @@ class ClipFloatPopup(QWidget):
         win_y = ty - self.SHADOW_MARGIN
 
         self._shown_at = time.monotonic()
+        self.resize(
+            self.config.window_width + self.SHADOW_MARGIN * 2,
+            self.config.window_height + self.SHADOW_MARGIN * 2,
+        )
         self.setWindowOpacity(0.0)
         self.move(win_x, win_y)
         self.show()
@@ -601,6 +627,8 @@ class ClipFloatPopup(QWidget):
         except Exception:
             pass
 
+        self._sync_gif_playback()
+
         self._fade_anim.stop()
         self._fade_anim.setStartValue(0.0)
         self._fade_anim.setEndValue(1.0)
@@ -609,18 +637,29 @@ class ClipFloatPopup(QWidget):
         if not open_dump:
             self._search.setFocus()
 
+    def showEvent(self, event) -> None:
+        self._shown_at = time.monotonic()
+        super().showEvent(event)
+        self._sync_gif_playback()
+
+    def hideEvent(self, event) -> None:
+        self._gif_tab.set_animations_active(False)
+        super().hideEvent(event)
+
     def dismiss(self) -> None:
         if self.isVisible():
             self.hide()
 
     def show_toast(self, message: str, duration_ms: int = 2200) -> None:
-        self._toast_lbl.setText(f"·  {message}")
+        self._hint_lbl.setVisible(False)
+        self._toast_lbl.setText(message)
         self._toast_lbl.setVisible(True)
         self._toast_timer.start(duration_ms)
 
     def _clear_toast(self) -> None:
         self._toast_lbl.setVisible(False)
         self._toast_lbl.setText("")
+        self._hint_lbl.setVisible(True)
 
     # ── Clipboard Data Refresh & Rendering ────────────────────────
 
@@ -730,7 +769,7 @@ class ClipFloatPopup(QWidget):
 
     # ── Highlight & Selection Helpers ─────────────────────────────
 
-    def _set_highlight_index(self, new_idx: int) -> None:
+    def _set_highlight_index(self, new_idx: int, scroll_to: bool = True) -> None:
         if not self._visible_items:
             return
         new_idx = max(0, min(new_idx, len(self._visible_items) - 1))
@@ -745,7 +784,8 @@ class ClipFloatPopup(QWidget):
         card = self._card_widgets.get(cur_item.id)
         if card:
             card.set_highlighted(True)
-            self._scroll.ensureWidgetVisible(card, 0, 20)
+            if scroll_to:
+                self._scroll.ensureWidgetVisible(card, 0, 20)
 
     def _current_highlighted_item(self) -> Optional[ClipboardItem]:
         if 0 <= self._highlighted_idx < len(self._visible_items):
@@ -755,7 +795,7 @@ class ClipFloatPopup(QWidget):
     def _on_card_hovered(self, item_id: int) -> None:
         for idx, it in enumerate(self._visible_items):
             if it.id == item_id:
-                self._set_highlight_index(idx)
+                self._set_highlight_index(idx, scroll_to=False)
                 break
 
     def _on_card_select_toggled(self, item_id: int) -> None:
@@ -858,6 +898,7 @@ class ClipFloatPopup(QWidget):
         for b in (self._dump_btn, self._settings_btn):
             b.style().unpolish(b)
             b.style().polish(b)
+        self._sync_gif_playback()
         self._search.setFocus()
 
     def open_dump_drawer(self, force_scope: Optional[str] = None) -> None:
@@ -873,6 +914,7 @@ class ClipFloatPopup(QWidget):
         for b in (self._dump_btn, self._settings_btn):
             b.style().unpolish(b)
             b.style().polish(b)
+        self._sync_gif_playback()
 
     def open_settings_drawer(self) -> None:
         if self._stack.currentIndex() == self.PAGE_SETTINGS:
@@ -888,6 +930,7 @@ class ClipFloatPopup(QWidget):
         for b in (self._dump_btn, self._settings_btn):
             b.style().unpolish(b)
             b.style().polish(b)
+        self._sync_gif_playback()
 
     def _toggle_pause(self) -> None:
         self.paused = not self.paused
@@ -999,7 +1042,6 @@ class ClipFloatPopup(QWidget):
     def _on_settings_updated(self) -> None:
         self.store.enforce_limits(self.config)
         self.refresh_list()
-        self._gif_tab.refresh()
         self._update_hints()
         _, unpinned, pinned = self.store.counts()
         self._settings_drawer.refresh(unpinned, pinned, self.store.image_cache_bytes())
@@ -1008,22 +1050,31 @@ class ClipFloatPopup(QWidget):
 
     def _on_clear_unpinned(self) -> None:
         removed = self.store.clear_unpinned()
+        self.history_cleared.emit()
         self.refresh_list()
         _, unpinned, pinned = self.store.counts()
         self._settings_drawer.refresh(unpinned, pinned, self.store.image_cache_bytes())
-        self.show_toast(f"Cleared {removed} unpinned item(s)")
+        self.show_toast(f"Cleared {removed} unpinned")
 
     def _on_clear_all(self) -> None:
         removed = self.store.clear_all()
         self._selected_ids.clear()
+        self.history_cleared.emit()
         self.refresh_list()
         _, unpinned, pinned = self.store.counts()
         self._settings_drawer.refresh(unpinned, pinned, self.store.image_cache_bytes())
-        self.show_toast(f"Cleared all ({removed} items)")
+        self.show_toast(f"Cleared all ({removed})")
 
     # ── Keyboard, Drag, & Focus Handling ──────────────────────────
 
     def eventFilter(self, obj, event) -> bool:
+        if self._size_grip is not None and obj is self._size_grip:
+            if event.type() == QEvent.MouseButtonPress:
+                self._user_resizing = True
+            elif event.type() == QEvent.MouseButtonRelease:
+                self._user_resizing = False
+                self.config.save()
+            return False
         if obj is self._search:
             if event.type() == QEvent.FocusIn:
                 self._search_box.setProperty("focused", "true")
@@ -1158,6 +1209,8 @@ class ClipFloatPopup(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if not self._user_resizing:
+            return
         w = self.width() - self.SHADOW_MARGIN * 2
         h = self.height() - self.SHADOW_MARGIN * 2
         if w >= 320 and h >= 400:

@@ -6,8 +6,10 @@ import hashlib
 import os
 import signal
 import socket
+import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Optional
 
 from PyQt5.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QRectF, Qt, QTimer
@@ -189,6 +191,8 @@ class ClipFloatDaemon(QObject):
         self.popup.pause_toggled.connect(self._on_pause_toggled)
         self.popup.hotkey_apply_requested.connect(self._on_apply_hotkey)
         self.popup.dump_hotkey_apply_requested.connect(self._on_apply_dump_hotkey)
+        self.popup.history_cleared.connect(self._on_history_cleared)
+        self.popup.restart_requested.connect(self.restart_in_place)
 
         # Debounced clipboard capture
         self._clip_timer = QTimer(self)
@@ -359,8 +363,17 @@ class ClipFloatDaemon(QObject):
         if self._prev_win:
             self.x11.activate_window(self._prev_win)
         delay = max(120, self.config.paste_delay_ms)
-        QTimer.singleShot(delay, lambda term=is_term: self.x11.send_paste_shortcut(is_terminal=term))
-        self._toast.show_message(f"Dumped {count} item{'s' if count != 1 else ''}", self.x11, ok=True)
+        if self.x11.can_auto_paste():
+            QTimer.singleShot(
+                delay, lambda term=is_term: self.x11.send_paste_shortcut(is_terminal=term)
+            )
+            self._toast.show_message(
+                f"Dumped {count} item{'s' if count != 1 else ''}", self.x11, ok=True
+            )
+        else:
+            self._toast.show_message(
+                f"Copied {count} item{'s' if count != 1 else ''} — press Ctrl+V", self.x11, ok=True
+            )
 
     # ── Clipboard Watching & Persistence ──────────────────────────
 
@@ -497,9 +510,13 @@ class ClipFloatDaemon(QObject):
         self.clipboard.setText(text, QClipboard.Clipboard)
 
     def _perform_auto_paste(self) -> None:
-        if not self.config.auto_paste or not self._prev_win:
+        if not self.config.auto_paste:
             return
-        self.x11.activate_window(self._prev_win)
+        if not self.x11.can_auto_paste():
+            self._toast.show_message("Copied — press Ctrl+V", self.x11, ok=True, duration_ms=1100)
+            return
+        if self._prev_win:
+            self.x11.activate_window(self._prev_win)
         is_term = is_matching_app(self._prev_class, self.config.terminal_apps)
         QTimer.singleShot(
             self.config.paste_delay_ms,
@@ -536,9 +553,39 @@ class ClipFloatDaemon(QObject):
         img = QImage(local_path)
         if img.isNull():
             return
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, "PNG")
+        buf.close()
         self._ignore_until = time.monotonic() + 0.85
+        self._last_internal_hash = hashlib.sha256(b"img:" + bytes(ba)).hexdigest()
         self.clipboard.setImage(img, QClipboard.Clipboard)
         self._perform_auto_paste()
+
+    def _on_history_cleared(self) -> None:
+        self._last_internal_hash = ""
+
+    def restart_in_place(self) -> None:
+        """Spawn a detached restart helper and shut down cleanly so an update takes effect."""
+        launcher = Path.home() / ".local" / "bin" / "clipfloat"
+        cmd = (
+            [str(launcher), "--restart"]
+            if launcher.exists()
+            else [sys.executable, "-m", "clipfloat.main", "--restart"]
+        )
+        try:
+            subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except Exception:
+            pass
+        QTimer.singleShot(120, self.shutdown)
 
     def _on_pause_toggled(self, paused: bool) -> None:
         self.paused = paused

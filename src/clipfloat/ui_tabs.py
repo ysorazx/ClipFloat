@@ -1,12 +1,24 @@
-"""Windows 11-style master expression tabs: Emoji, GIF, Kaomoji/ASCII, and Symbols."""
+"""Windows 11-style master expression tabs: Emoji, Modern Full-Bleed GIFs, Kaomoji, and Symbols."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QIcon, QMovie, QPixmap, QWheelEvent
+from PyQt5 import sip
+from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import (
+    QColor,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QMovie,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QWheelEvent,
+)
 from PyQt5.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -28,9 +40,13 @@ from .expressions_data import (
     SYMBOL_CATEGORIES,
     GifEntry,
 )
-from .icons import svg_icon
+from .icons import render_svg_pixmap, svg_icon
 from .media_loader import MediaLoader
-from .styles import PIN_GOLD
+from .styles import ACCENT, PIN_GOLD
+
+
+def _is_alive(widget: Optional[QWidget]) -> bool:
+    return widget is not None and not sip.isdeleted(widget)
 
 
 class HorizontalPillBar(QScrollArea):
@@ -54,7 +70,6 @@ class HorizontalPillBar(QScrollArea):
         self.setWidget(self._inner)
 
     def add_widget(self, w: QWidget) -> None:
-        # Insert before trailing stretch
         self._lay.insertWidget(self._lay.count() - 1, w)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
@@ -146,10 +161,10 @@ class EmojiTab(QWidget):
                 for e in self.config.recent_emojis
             ]
         elif self._category == "All":
-            recent_set = set(self.config.recent_emojis[:7])
+            recent_set = set(self.config.recent_emojis[:8])
             recent_pairs = [
                 (e, self._name_by_emoji.get(e, "recent"))
-                for e in self.config.recent_emojis[:7]
+                for e in self.config.recent_emojis[:8]
             ]
             rest = [(e, kw) for e, kw in self._all_items if e not in recent_set]
             items = recent_pairs + rest
@@ -207,6 +222,8 @@ class EmojiTab(QWidget):
 
     @staticmethod
     def _apply_png_icon(btn: QPushButton, path: str) -> None:
+        if not _is_alive(btn):
+            return
         pix = QPixmap(path)
         if not pix.isNull():
             btn.setText("")
@@ -215,7 +232,7 @@ class EmojiTab(QWidget):
 
     def _on_emoji_png_ready(self, emoji: str, path: str) -> None:
         btn = self._tile_map.get(emoji)
-        if btn is not None:
+        if _is_alive(btn):
             self._apply_png_icon(btn, path)
 
     def _on_pick(self, emoji: str) -> None:
@@ -223,8 +240,8 @@ class EmojiTab(QWidget):
         self.insert_requested.emit(emoji)
 
 
-class _GifTile(QFrame):
-    """Animated GIF preview card with clean padding & favorite star."""
+class _ModernGifTile(QWidget):
+    """Sleek modern Discord/Windows 11 full-bleed rounded GIF tile (cover-cropped, hover scrim)."""
 
     clicked = pyqtSignal(object)
     favorite_toggled = pyqtSignal(object)
@@ -238,75 +255,171 @@ class _GifTile(QFrame):
     ) -> None:
         super().__init__(parent)
         self.entry = entry
+        self._is_fav = is_fav
+        self._hovered = False
+        self._star_hovered = False
         self._movie: Optional[QMovie] = None
-        self.setObjectName("GifTile")
+        self._active = True
+
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(114)
+        self.setMouseTracking(True)
+        self.setFixedHeight(106)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(5, 5, 5, 5)
-        lay.setSpacing(5)
-
-        self._img = QLabel("Loading…")
-        self._img.setAlignment(Qt.AlignCenter)
-        self._img.setStyleSheet(
-            "background-color: #161619; border-radius: 6px; color: #7A7D88; font-size: 11px;"
-        )
-        self._img.setFixedHeight(78)
-        lay.addWidget(self._img)
-
-        foot = QHBoxLayout()
-        foot.setContentsMargins(3, 0, 2, 0)
-        foot.setSpacing(4)
-        title = QLabel(entry.title[:16])
-        title.setStyleSheet("color: #C9CBD2; font-size: 11px; font-weight: 500;")
-        foot.addWidget(title, 1)
-
-        self._fav_btn = QPushButton()
-        self._fav_btn.setObjectName("CardActionBtn")
-        self._fav_btn.setFixedSize(20, 20)
-        self._fav_btn.setToolTip("Save / remove favorite GIF")
-        self._fav_btn.setFocusPolicy(Qt.NoFocus)
-        self._fav_btn.setIcon(
-            svg_icon("star_filled" if is_fav else "star", PIN_GOLD if is_fav else "#9E9E9E", 12)
-        )
-        self._fav_btn.setIconSize(QSize(12, 12))
-        self._fav_btn.clicked.connect(lambda: self.favorite_toggled.emit(self.entry))
-        foot.addWidget(self._fav_btn)
-        lay.addLayout(foot)
+        self.setToolTip(entry.title)
 
         if local_path:
             self.set_gif_file(str(local_path))
 
+    def _star_rect(self) -> QRectF:
+        return QRectF(self.width() - 31.0, 7.0, 24.0, 24.0)
+
     def set_gif_file(self, path: str) -> None:
+        if not _is_alive(self):
+            return
         if self._movie:
             self._movie.stop()
-        movie = QMovie(path)
+            self._movie.deleteLater()
+            self._movie = None
+        movie = QMovie(path, parent=self)
         if not movie.isValid():
-            self._img.setText(self.entry.title[:15])
+            movie.deleteLater()
+            self.update()
             return
-        movie.setScaledSize(QSize(162, 78))
+        movie.setCacheMode(QMovie.CacheAll)
+        movie.frameChanged.connect(self._on_frame)
         self._movie = movie
-        self._img.setText("")
-        self._img.setMovie(movie)
-        movie.start()
+        if self._active:
+            movie.start()
+        else:
+            movie.jumpToFrame(0)
+        self.update()
+
+    def _on_frame(self) -> None:
+        if _is_alive(self):
+            self.update()
+
+    def set_playing(self, playing: bool) -> None:
+        self._active = playing
+        if not self._movie:
+            return
+        if playing:
+            if self._movie.state() != QMovie.Running:
+                self._movie.start()
+        else:
+            if self._movie.state() == QMovie.Running:
+                self._movie.setPaused(True)
+
+    def stop_movie(self) -> None:
+        if self._movie:
+            self._movie.stop()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self._star_hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        in_star = self._star_rect().contains(QPointF(event.pos()))
+        if in_star != self._star_hovered:
+            self._star_hovered = in_star
+            self.update()
+        super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
-            self.clicked.emit(self.entry)
+            if self._star_rect().contains(QPointF(event.pos())):
+                self.favorite_toggled.emit(self.entry)
+            else:
+                self.clicked.emit(self.entry)
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
-    def closeEvent(self, event) -> None:
-        if self._movie:
-            self._movie.stop()
-        super().closeEvent(event)
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+
+        rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 10.0, 10.0)
+
+        p.save()
+        p.setClipPath(clip)
+
+        # Base dark card background
+        p.fillRect(rect, QColor("#25252B"))
+
+        pix = self._movie.currentPixmap() if self._movie else QPixmap()
+        if not pix.isNull():
+            # Full-bleed center cover-crop (zero ugly black letterbox bars!)
+            scaled = pix.scaled(
+                self.width(),
+                self.height(),
+                Qt.KeepAspectRatioByExpanding,
+                Qt.SmoothTransformation,
+            )
+            sx = (scaled.width() - self.width()) // 2
+            sy = (scaled.height() - self.height()) // 2
+            p.drawPixmap(0, 0, scaled, sx, sy, self.width(), self.height())
+        else:
+            # Sleek minimal loading placeholder
+            p.setPen(QColor("#858892"))
+            font = QFont(p.font())
+            font.setPixelSize(11)
+            p.setFont(font)
+            p.drawText(rect, Qt.AlignCenter, self.entry.title[:18])
+
+        # Modern translucent bottom gradient scrim + title on hover
+        if self._hovered:
+            scrim_h = 40.0
+            scrim = QLinearGradient(0, self.height() - scrim_h, 0, self.height())
+            scrim.setColorAt(0.0, QColor(12, 12, 16, 0))
+            scrim.setColorAt(1.0, QColor(10, 10, 14, 225))
+            p.fillRect(QRectF(0.0, self.height() - scrim_h, self.width(), scrim_h), scrim)
+
+            p.setPen(QColor("#F8FAFC"))
+            font = QFont(p.font())
+            font.setPixelSize(11)
+            font.setWeight(QFont.DemiBold)
+            p.setFont(font)
+            text_rect = QRectF(9.0, self.height() - 23.0, self.width() - 18.0, 18.0)
+            p.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, self.entry.title[:22])
+
+        # Floating translucent circular favorite pill (always visible if starred, else on hover)
+        if self._is_fav or self._hovered:
+            sr = self._star_rect()
+            bg_alpha = 210 if self._star_hovered else 165
+            p.setPen(QPen(QColor(255, 255, 255, 48), 1.0))
+            p.setBrush(QColor(18, 18, 22, bg_alpha))
+            p.drawEllipse(sr)
+
+            icon_name = "star_filled" if self._is_fav else "star"
+            icon_color = PIN_GOLD if self._is_fav else "#F1F5F9"
+            spix = render_svg_pixmap(icon_name, icon_color, 13)
+            ix = int(sr.center().x() - 6.5)
+            iy = int(sr.center().y() - 6.5)
+            p.drawPixmap(ix, iy, spix)
+
+        p.restore()
+
+        # Crisp subtle edge or Fluent cyan highlight ring on hover
+        if self._hovered:
+            p.setPen(QPen(QColor(ACCENT), 1.6))
+        else:
+            p.setPen(QPen(QColor(255, 255, 255, 24), 1.0))
+        p.drawPath(clip)
+        p.end()
 
 
 class GifTab(QWidget):
-    """Windows 11-style GIF picker: curated starter pack + favorites + KLIPY/GIPHY live search."""
+    """Modern full-bleed GIF picker: curated starter pack + favorites + KLIPY/GIPHY live search."""
 
     paste_url_requested = pyqtSignal(str)
     paste_image_requested = pyqtSignal(str)
@@ -324,7 +437,9 @@ class GifTab(QWidget):
         self._search_req_id = 0
         self._remote_results: List[GifEntry] = []
         self._remote_error = ""
-        self._tiles_by_url: Dict[str, List[_GifTile]] = {}
+        self._tiles_by_url: Dict[str, List[_ModernGifTile]] = {}
+        self._all_tiles: List[_ModernGifTile] = []
+        self._playing = False
 
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -359,20 +474,20 @@ class GifTab(QWidget):
 
         top.addStretch(1)
 
-        self._paste_mode_btn = QPushButton("Paste URL")
+        self._paste_mode_btn = QPushButton("URL")
         self._paste_mode_btn.setObjectName("ChipBtn")
         self._paste_mode_btn.setCursor(Qt.PointingHandCursor)
         self._paste_mode_btn.setFocusPolicy(Qt.NoFocus)
         self._paste_mode_btn.setToolTip(
-            "Toggle between pasting GIF URL (embeds in Discord) or pasting image frame"
+            "URL mode pastes the GIF link (native Discord embed) · IMG mode pastes image frame"
         )
         self._paste_mode_btn.clicked.connect(self._toggle_paste_mode)
         top.addWidget(self._paste_mode_btn)
 
         self._add_btn = QPushButton()
         self._add_btn.setObjectName("CardActionBtn")
-        self._add_btn.setIcon(svg_icon("plus", "#E5E5E5", 13))
-        self._add_btn.setIconSize(QSize(13, 13))
+        self._add_btn.setIcon(svg_icon("plus", "#E5E5E5", 14))
+        self._add_btn.setIconSize(QSize(14, 14))
         self._add_btn.setToolTip("Add a custom GIF URL to Favorites")
         self._add_btn.setCursor(Qt.PointingHandCursor)
         self._add_btn.setFocusPolicy(Qt.NoFocus)
@@ -406,31 +521,32 @@ class GifTab(QWidget):
         ab.addLayout(row2)
         lay.addWidget(self._add_bar)
 
-        # Compact API hint banner
-        self._api_banner = QFrame()
-        self._api_banner.setObjectName("SettingsSection")
-        b_lay = QHBoxLayout(self._api_banner)
-        b_lay.setContentsMargins(10, 6, 8, 6)
-        b_lay.setSpacing(6)
-        self._banner_lbl = QLabel("Starter pack · Add a free KLIPY / GIPHY key for live search")
-        self._banner_lbl.setStyleSheet("color: #9A9DA8; font-size: 11px;")
-        self._banner_lbl.setWordWrap(True)
-        b_lay.addWidget(self._banner_lbl, 1)
-        cfg_btn = QPushButton("Setup")
-        cfg_btn.setObjectName("ChipBtn")
-        cfg_btn.setCursor(Qt.PointingHandCursor)
-        cfg_btn.setFocusPolicy(Qt.NoFocus)
-        cfg_btn.clicked.connect(self.open_settings_requested.emit)
-        b_lay.addWidget(cfg_btn)
-        lay.addWidget(self._api_banner)
-
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFocusPolicy(Qt.NoFocus)
         lay.addWidget(self._scroll, 1)
 
+        # Whisper-thin subtle link for optional live search API (no bulky rectangle!)
+        self._api_link = QPushButton("Unlock unlimited GIF search with a free KLIPY / GIPHY key →")
+        self._api_link.setCursor(Qt.PointingHandCursor)
+        self._api_link.setFocusPolicy(Qt.NoFocus)
+        self._api_link.setStyleSheet(
+            "QPushButton { background: transparent; border: none; color: #858892; "
+            "font-size: 11px; text-align: left; padding: 2px 2px 0px 2px; }"
+            "QPushButton:hover { color: #60CDFF; }"
+        )
+        self._api_link.clicked.connect(self.open_settings_requested.emit)
+        lay.addWidget(self._api_link)
+
         self._sync_controls()
+
+    def set_animations_active(self, active: bool) -> None:
+        """Pause all GIF animations when hidden or on another tab (0% idle CPU)."""
+        self._playing = active
+        for tile in self._all_tiles:
+            if _is_alive(tile):
+                tile.set_playing(active)
 
     def _sync_controls(self) -> None:
         self._browse_btn.setProperty("active", "true" if self._mode == "browse" else "false")
@@ -441,9 +557,9 @@ class GifTab(QWidget):
             b.style().unpolish(b)
             b.style().polish(b)
         self._paste_mode_btn.setText(
-            "Paste URL" if self.config.gif_paste_mode == "url" else "Paste GIF"
+            "Paste: URL" if self.config.gif_paste_mode == "url" else "Paste: IMG"
         )
-        self._api_banner.setVisible(
+        self._api_link.setVisible(
             self._mode == "browse" and not self.config.gif_api_key.strip()
         )
 
@@ -528,6 +644,12 @@ class GifTab(QWidget):
         return {str(g.get("full_url", "")) for g in self.config.favorite_gifs}
 
     def _render_entries(self) -> None:
+        for old_tile in self._all_tiles:
+            if _is_alive(old_tile):
+                old_tile.stop_movie()
+        self._all_tiles.clear()
+        self._tiles_by_url.clear()
+
         q = self._query.strip().lower()
         fav_urls = self._favorite_urls()
 
@@ -544,20 +666,19 @@ class GifTab(QWidget):
 
         host = QWidget()
         grid = QGridLayout(host)
-        grid.setContentsMargins(0, 2, 6, 10)
+        grid.setContentsMargins(0, 2, 6, 8)
         grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(9)
+        grid.setVerticalSpacing(8)
         grid.setAlignment(Qt.AlignTop)
-        self._tiles_by_url.clear()
 
         if not entries:
             msg = (
                 self._remote_error
                 if self._remote_error and self.config.gif_api_key.strip()
                 else (
-                    "No favorite GIFs yet — click star on any GIF or + to add a URL"
+                    "No favorite GIFs yet — hover any GIF and click ★ or press + to add a URL"
                     if self._mode == "favorites"
-                    else "No matching GIFs in starter pack — add a free KLIPY/GIPHY key in Settings"
+                    else "No matching GIFs — add a free KLIPY / GIPHY key in Settings for live search"
                 )
             )
             lbl = QLabel(msg)
@@ -571,19 +692,22 @@ class GifTab(QWidget):
         shown = entries[:24]
         for idx, entry in enumerate(shown):
             local = self.media.request_gif_file(entry.preview_url)
-            tile = _GifTile(entry, entry.full_url in fav_urls, local)
+            tile = _ModernGifTile(entry, entry.full_url in fav_urls, local)
+            tile.set_playing(self._playing)
             tile.clicked.connect(self._on_tile_clicked)
             tile.favorite_toggled.connect(self._on_toggle_fav)
             self._tiles_by_url.setdefault(entry.preview_url, []).append(tile)
+            self._all_tiles.append(tile)
             grid.addWidget(tile, idx // 2, idx % 2)
 
         rows = (len(shown) + 1) // 2
-        host.setMinimumHeight(rows * (114 + 9) + 14)
+        host.setMinimumHeight(rows * (106 + 8) + 12)
         self._scroll.setWidget(host)
 
     def _on_gif_file_ready(self, url: str, path: str) -> None:
         for tile in self._tiles_by_url.get(url, []):
-            tile.set_gif_file(path)
+            if _is_alive(tile):
+                tile.set_gif_file(path)
 
     def _on_toggle_fav(self, entry: GifEntry) -> None:
         exists = any(g.get("full_url") == entry.full_url for g in self.config.favorite_gifs)
@@ -717,7 +841,7 @@ class KaomojiTab(QWidget):
 
 
 class SymbolsTab(QWidget):
-    """Windows 11-style searchable symbol picker (6 symmetric columns)."""
+    """Windows 11-style searchable symbol picker (7 symmetric columns)."""
 
     insert_requested = pyqtSignal(str)
     hover_hint = pyqtSignal(str)
