@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import colorsys
+import json
 import math
 import os
 import re
+import urllib.parse
 from collections import Counter
 from typing import Optional, Tuple
 
@@ -294,3 +297,60 @@ def format_dump_text(
 
     joined = separator.join(it.text_content for it in ordered)
     return joined, len(ordered)
+
+
+def transform_text(text: str, mode: str) -> Tuple[Optional[str], str]:
+    """Apply a practical developer/text transform. Returns (transformed_text, status_or_error)."""
+    if text is None:
+        return None, "Empty item"
+
+    if mode == "strip_single_line":
+        out = " ".join(part.strip() for part in text.splitlines() if part.strip())
+        out = re.sub(r"[ \t]{2,}", " ", out).strip()
+        return out, "Trimmed to single line"
+
+    if mode == "strip_trim":
+        lines = [ln.strip() for ln in text.splitlines()]
+        out = "\n".join(lines).strip()
+        return out, "Trimmed whitespace"
+
+    if mode == "upper":
+        return text.upper(), "Converted to UPPERCASE"
+
+    if mode == "lower":
+        return text.lower(), "Converted to lowercase"
+
+    if mode == "pretty_json":
+        try:
+            obj = json.loads(text)
+            return json.dumps(obj, indent=2, ensure_ascii=False), "Pretty-printed JSON"
+        except Exception as exc:
+            return None, f"Invalid JSON: {str(exc)[:42]}"
+
+    if mode == "minify_json":
+        try:
+            obj = json.loads(text)
+            return json.dumps(obj, separators=(",", ":"), ensure_ascii=False), "Minified JSON"
+        except Exception as exc:
+            return None, f"Invalid JSON: {str(exc)[:42]}"
+
+    if mode == "url_decode":
+        return urllib.parse.unquote(text), "URL-decoded"
+
+    if mode == "url_encode":
+        return urllib.parse.quote(text.strip(), safe=""), "URL-encoded"
+
+    if mode == "base64_decode":
+        try:
+            raw = "".join(text.strip().split())
+            pad = (-len(raw)) % 4
+            decoded = base64.b64decode(raw + ("=" * pad), validate=True)
+            return decoded.decode("utf-8"), "Base64-decoded"
+        except Exception:
+            return None, "Not valid UTF-8 Base64"
+
+    if mode == "base64_encode":
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        return encoded, "Base64-encoded"
+
+    return None, f"Unknown transform: {mode}"

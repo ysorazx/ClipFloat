@@ -204,6 +204,8 @@ class EmojiTab(QWidget):
         self._category = "All"
         self._query = ""
         self._tile_map: Dict[str, QPushButton] = {}
+        self._tile_list: List[QPushButton] = []
+        self._kb_idx = 0
         self._pending_items: List[Tuple[str, str]] = []
         self._rendered_count = 0
         self._grid_host: Optional[QWidget] = None
@@ -297,6 +299,8 @@ class EmojiTab(QWidget):
             items = list(EMOJI_CATEGORIES.get(self._category, []))
 
         self._tile_map.clear()
+        self._tile_list.clear()
+        self._kb_idx = 0
         self._pending_items = items
         self._rendered_count = 0
 
@@ -354,6 +358,7 @@ class EmojiTab(QWidget):
                 btn.clicked.connect(lambda _c, em=emoji: self._on_pick(em))
                 btn.hovered.connect(self.hover_hint.emit)
                 self._tile_map[emoji] = btn
+                self._tile_list.append(btn)
                 self._grid.addWidget(btn, idx // self.COLS, idx % self.COLS)
 
             self._rendered_count = end
@@ -361,7 +366,45 @@ class EmojiTab(QWidget):
             self._grid_host.setMinimumHeight(rows * (41 + 7) + 16)
         finally:
             self._grid_host.setUpdatesEnabled(True)
+        if start == 0 and self._tile_list:
+            self._apply_kb_focus(0)
         return end - start
+
+    def _apply_kb_focus(self, new_idx: int) -> None:
+        if not self._tile_list:
+            return
+        new_idx = max(0, min(new_idx, len(self._pending_items) - 1))
+        while new_idx >= len(self._tile_list) and self._append_emoji_batch(self.PAGE_SIZE) > 0:
+            pass
+        if new_idx >= len(self._tile_list):
+            new_idx = len(self._tile_list) - 1
+        if 0 <= self._kb_idx < len(self._tile_list) and _is_alive(self._tile_list[self._kb_idx]):
+            old = self._tile_list[self._kb_idx]
+            old.setProperty("kbFocused", "false")
+            old.style().unpolish(old)
+            old.style().polish(old)
+        self._kb_idx = new_idx
+        cur = self._tile_list[self._kb_idx]
+        if _is_alive(cur):
+            cur.setProperty("kbFocused", "true")
+            cur.style().unpolish(cur)
+            cur.style().polish(cur)
+            self._scroll.ensureWidgetVisible(cur, 12, 18)
+            _, kw = self._pending_items[self._kb_idx]
+            self.hover_hint.emit(kw)
+
+    def move_selection(self, dc: int, dr: int) -> bool:
+        if not self._pending_items:
+            return False
+        self._apply_kb_focus(self._kb_idx + dc + dr * self.COLS)
+        return True
+
+    def activate_current(self) -> bool:
+        if 0 <= self._kb_idx < len(self._pending_items):
+            em, _ = self._pending_items[self._kb_idx]
+            self._on_pick(em)
+            return True
+        return False
 
     def _on_scroll_changed(self, value: int) -> None:
         sb = self._scroll.verticalScrollBar()
@@ -405,6 +448,7 @@ class _ModernGifTile(QWidget):
         self.entry = entry
         self._is_fav = is_fav
         self._hovered = False
+        self._kb_focused = False
         self._star_hovered = False
         self._movie: Optional[QMovie] = None
         self._active = False
@@ -475,6 +519,11 @@ class _ModernGifTile(QWidget):
             self._is_fav = is_fav
             self.update()
 
+    def set_kb_focused(self, focused: bool) -> None:
+        if self._kb_focused != focused:
+            self._kb_focused = focused
+            self.update()
+
     def enterEvent(self, event) -> None:
         self._hovered = True
         self.update()
@@ -535,7 +584,7 @@ class _ModernGifTile(QWidget):
             p.setFont(font)
             p.drawText(rect, Qt.AlignCenter, self.entry.title[:18])
 
-        if self._hovered:
+        if self._hovered or self._kb_focused:
             scrim_h = 40.0
             scrim = QLinearGradient(0, self.height() - scrim_h, 0, self.height())
             scrim.setColorAt(0.0, QColor(12, 12, 16, 0))
@@ -566,7 +615,7 @@ class _ModernGifTile(QWidget):
 
         p.restore()
 
-        if self._hovered:
+        if self._hovered or self._kb_focused:
             p.setPen(QPen(QColor(ACCENT), 1.6))
         else:
             p.setPen(QPen(QColor(255, 255, 255, 24), 1.0))
@@ -603,6 +652,7 @@ class GifTab(QWidget):
         self._remote_error = ""
         self._tiles_by_url: Dict[str, List[_ModernGifTile]] = {}
         self._all_tiles: List[_ModernGifTile] = []
+        self._kb_idx = 0
         self._playing = False
 
         self._grid_host: Optional[QWidget] = None
@@ -847,6 +897,7 @@ class GifTab(QWidget):
             if _is_alive(old_tile):
                 old_tile.destroy_movie()
         self._all_tiles.clear()
+        self._kb_idx = 0
         self._tiles_by_url.clear()
         self._pool.clear()
         self._seen_urls.clear()
@@ -967,7 +1018,35 @@ class GifTab(QWidget):
             self._grid_wrap.setMinimumHeight(rows * (106 + 8) if rows else 0)
         self._sync_visible_movies()
         self._update_footer_controls()
+        if start == 0 and self._all_tiles:
+            self._apply_kb_focus(0)
         return added
+
+    def _apply_kb_focus(self, new_idx: int) -> None:
+        if not self._all_tiles:
+            return
+        if new_idx >= len(self._all_tiles):
+            self.load_more_batch()
+        new_idx = max(0, min(new_idx, len(self._all_tiles) - 1))
+        if 0 <= self._kb_idx < len(self._all_tiles) and _is_alive(self._all_tiles[self._kb_idx]):
+            self._all_tiles[self._kb_idx].set_kb_focused(False)
+        self._kb_idx = new_idx
+        cur = self._all_tiles[self._kb_idx]
+        if _is_alive(cur):
+            cur.set_kb_focused(True)
+            self._scroll.ensureWidgetVisible(cur, 12, 24)
+
+    def move_selection(self, dc: int, dr: int) -> bool:
+        if not self._all_tiles:
+            return False
+        self._apply_kb_focus(self._kb_idx + dc + dr * 2)
+        return True
+
+    def activate_current(self) -> bool:
+        if 0 <= self._kb_idx < len(self._all_tiles) and _is_alive(self._all_tiles[self._kb_idx]):
+            self._on_tile_clicked(self._all_tiles[self._kb_idx].entry)
+            return True
+        return False
 
     def _show_status(self, msg: str) -> None:
         if self._status_lbl and _is_alive(self._status_lbl):
@@ -1129,6 +1208,8 @@ class KaomojiTab(QWidget):
         ]
         self._all_items: List[Tuple[str, str]] = [(a, kw) for a, kw, _ in self._indexed_items]
         self._kw_by_art: Dict[str, str] = {a: kw for a, kw in self._all_items}
+        self._rendered_items: List[Tuple[str, str, QPushButton]] = []
+        self._kb_idx = 0
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -1201,6 +1282,9 @@ class KaomojiTab(QWidget):
         grid.setVerticalSpacing(8)
         grid.setAlignment(Qt.AlignTop)
 
+        self._rendered_items.clear()
+        self._kb_idx = 0
+
         if not items:
             lbl = QLabel("No matching kaomojis or ASCII art")
             lbl.setAlignment(Qt.AlignCenter)
@@ -1244,6 +1328,7 @@ class KaomojiTab(QWidget):
             btn.setToolTip(kw)
             btn.clicked.connect(lambda _c, text=art: self._on_pick(text))
             btn.hovered.connect(self.hover_hint.emit)
+            self._rendered_items.append((art, kw, btn))
 
             if is_full_width:
                 _flush_pair()
@@ -1275,6 +1360,46 @@ class KaomojiTab(QWidget):
         host.setMinimumHeight(total_h)
         self._scroll.setWidget(host)
         self._scroll.verticalScrollBar().setValue(0)
+        if self._rendered_items:
+            self._apply_kb_focus(0)
+
+    def _apply_kb_focus(self, new_idx: int) -> None:
+        if not self._rendered_items:
+            return
+        new_idx = max(0, min(new_idx, len(self._rendered_items) - 1))
+        if 0 <= self._kb_idx < len(self._rendered_items):
+            old = self._rendered_items[self._kb_idx][2]
+            if _is_alive(old):
+                old.setProperty("kbFocused", "false")
+                old.style().unpolish(old)
+                old.style().polish(old)
+        self._kb_idx = new_idx
+        art, kw, cur = self._rendered_items[self._kb_idx]
+        if _is_alive(cur):
+            cur.setProperty("kbFocused", "true")
+            cur.style().unpolish(cur)
+            cur.style().polish(cur)
+            self._scroll.ensureWidgetVisible(cur, 12, 20)
+            self.hover_hint.emit(kw)
+
+    def move_selection(self, dc: int, dr: int) -> bool:
+        if not self._rendered_items:
+            return False
+        step = dc if dc != 0 else (dr * 2 if abs(dr) == 1 else dr)
+        if dr != 0 and len(self._rendered_items) > 1:
+            # Step by 1 if current item is full-width, else by 2
+            cur_art = self._rendered_items[self._kb_idx][0]
+            lines = cur_art.splitlines() or [cur_art]
+            if max(len(ln) for ln in lines) > 19:
+                step = dr
+        self._apply_kb_focus(self._kb_idx + step)
+        return True
+
+    def activate_current(self) -> bool:
+        if 0 <= self._kb_idx < len(self._rendered_items):
+            self._on_pick(self._rendered_items[self._kb_idx][0])
+            return True
+        return False
 
     def _on_pick(self, kao: str) -> None:
         self.config.record_recent("kaomojis", kao)
@@ -1299,6 +1424,8 @@ class SymbolsTab(QWidget):
         ]
         self._all_items: List[Tuple[str, str]] = [(s, n) for s, n, _ in self._indexed_items]
         self._name_by_sym: Dict[str, str] = {s: n for s, n in self._all_items}
+        self._rendered_syms: List[Tuple[str, str, QPushButton]] = []
+        self._kb_idx = 0
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -1370,6 +1497,8 @@ class SymbolsTab(QWidget):
         grid.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
 
         cols = 7
+        self._rendered_syms.clear()
+        self._kb_idx = 0
         if not items:
             lbl = QLabel("No matching symbols")
             lbl.setAlignment(Qt.AlignCenter)
@@ -1387,12 +1516,46 @@ class SymbolsTab(QWidget):
             btn.setToolTip(name.title())
             btn.clicked.connect(lambda _c, ch=sym: self._on_pick(ch))
             btn.hovered.connect(self.hover_hint.emit)
+            self._rendered_syms.append((sym, name, btn))
             grid.addWidget(btn, idx // cols, idx % cols)
 
         rows = (len(items) + cols - 1) // cols
         host.setMinimumHeight(rows * (42 + 7) + 14)
         self._scroll.setWidget(host)
         self._scroll.verticalScrollBar().setValue(0)
+        if self._rendered_syms:
+            self._apply_kb_focus(0)
+
+    def _apply_kb_focus(self, new_idx: int) -> None:
+        if not self._rendered_syms:
+            return
+        new_idx = max(0, min(new_idx, len(self._rendered_syms) - 1))
+        if 0 <= self._kb_idx < len(self._rendered_syms):
+            old = self._rendered_syms[self._kb_idx][2]
+            if _is_alive(old):
+                old.setProperty("kbFocused", "false")
+                old.style().unpolish(old)
+                old.style().polish(old)
+        self._kb_idx = new_idx
+        sym, name, cur = self._rendered_syms[self._kb_idx]
+        if _is_alive(cur):
+            cur.setProperty("kbFocused", "true")
+            cur.style().unpolish(cur)
+            cur.style().polish(cur)
+            self._scroll.ensureWidgetVisible(cur, 12, 18)
+            self.hover_hint.emit(name.title())
+
+    def move_selection(self, dc: int, dr: int) -> bool:
+        if not self._rendered_syms:
+            return False
+        self._apply_kb_focus(self._kb_idx + dc + dr * 7)
+        return True
+
+    def activate_current(self) -> bool:
+        if 0 <= self._kb_idx < len(self._rendered_syms):
+            self._on_pick(self._rendered_syms[self._kb_idx][0])
+            return True
+        return False
 
     def _on_pick(self, sym: str) -> None:
         self.config.record_recent("symbols", sym)

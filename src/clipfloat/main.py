@@ -34,7 +34,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--quick-dump",
         action="store_true",
-        help="Instantly dump & paste everything into active app without opening popup",
+        help="Instantly dump & paste everything (or pop next item if Paste Queue is active)",
+    )
+    parser.add_argument(
+        "--paste-next",
+        action="store_true",
+        help="Pop and paste the next item from the sequential Paste Queue",
     )
     parser.add_argument("--status", action="store_true", help="Show daemon status")
     parser.add_argument("--stop", action="store_true", help="Stop running daemon")
@@ -153,6 +158,13 @@ def main(argv: list[str] | None = None) -> int:
             print(existing)
             return 0
         log_path = get_data_dir() / "daemon.log"
+        # Rotate daemon.log if larger than 512 KB so home quota never bloats
+        try:
+            if log_path.is_file() and log_path.stat().st_size > 512 * 1024:
+                old_log = log_path.with_suffix(".log.old")
+                log_path.replace(old_log)
+        except OSError:
+            pass
         launcher = Path.home() / ".local" / "bin" / "clipfloat"
         cmd = (
             [str(launcher), "--daemon"]
@@ -175,6 +187,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(st)
                 return 0
         print("failed to start daemon (check daemon.log)")
+        return 1
+
+    if args.paste_next:
+        resp = send_ipc_command("paste-next")
+        if resp is not None:
+            return 0
+        print("daemon not running")
         return 1
 
     if args.quick_dump and not args.daemon:

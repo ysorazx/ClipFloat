@@ -263,11 +263,17 @@ def apply_https_update(
                 shutil.rmtree(staging_pkg, ignore_errors=True)
                 return False, f"Install swap failed: {swap_err}"
 
-            # Ensure ~/.local/bin/clipfloat points to the standalone app_dir if updating from dev
+            # Ensure ~/.local/bin/clipfloat points to the standalone app_dir and preserves venv Python
             bin_dir.mkdir(parents=True, exist_ok=True)
             launcher = bin_dir / "clipfloat"
             if launcher.exists() or target_bin_dir is not None:
-                py_bin = shutil.which("/usr/bin/python3") or os.sys.executable
+                venv_py = get_data_dir() / "venv" / "bin" / "python3"
+                if venv_py.is_file() and os.access(venv_py, os.X_OK):
+                    py_bin = str(venv_py)
+                elif os.sys.executable and os.path.isfile(os.sys.executable):
+                    py_bin = os.sys.executable
+                else:
+                    py_bin = shutil.which("/usr/bin/python3") or "python3"
                 launcher.write_text(
                     "#!/usr/bin/env bash\n"
                     f'export PYTHONPATH="{app_dir}${{PYTHONPATH:+:$PYTHONPATH}}"\n'

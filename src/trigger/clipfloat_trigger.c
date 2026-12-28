@@ -13,12 +13,14 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void build_socket_path(char *buf, size_t len) {
@@ -82,8 +84,22 @@ static void spawn_daemon(const char *cmd) {
     }
 
     pid_t pid = fork();
+    if (pid < 0)
+        return;
     if (pid == 0) {
         setsid();
+        /* Double-fork so daemon is reparented to init (no zombie, detached from WM runner) */
+        pid_t pid2 = fork();
+        if (pid2 != 0)
+            _exit(0);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
         const char *flag = "--show";
         if (strcmp(cmd, "dump") == 0)
             flag = "--show-dump";
@@ -93,6 +109,7 @@ static void spawn_daemon(const char *cmd) {
         execlp("clipfloat", "clipfloat", "--daemon", flag, (char *)NULL);
         _exit(127);
     }
+    waitpid(pid, NULL, 0);
 }
 
 int main(int argc, char **argv) {

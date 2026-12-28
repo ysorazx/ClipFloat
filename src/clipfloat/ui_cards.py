@@ -130,6 +130,8 @@ class ClipboardCard(QFrame):
     copy_requested = pyqtSignal(int)
     pin_requested = pyqtSignal(int)
     edit_requested = pyqtSignal(int)
+    label_requested = pyqtSignal(int)
+    transform_paste_requested = pyqtSignal(int, str)
     preview_requested = pyqtSignal(int)
     delete_requested = pyqtSignal(int)
     select_toggled = pyqtSignal(int)
@@ -196,11 +198,22 @@ class ClipboardCard(QFrame):
             info_col = QVBoxLayout()
             info_col.setContentsMargins(0, 2, 0, 0)
             info_col.setSpacing(3)
+            badges_row = QHBoxLayout()
+            badges_row.setContentsMargins(0, 0, 0, 0)
+            badges_row.setSpacing(5)
             badge = QLabel("IMAGE")
             badge.setObjectName("TypeBadge")
             badge.setProperty("kind", "image")
             badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-            info_col.addWidget(badge)
+            badges_row.addWidget(badge)
+            if self.item.label:
+                lbl_badge = QLabel(self.item.label)
+                lbl_badge.setObjectName("TypeBadge")
+                lbl_badge.setProperty("kind", "label")
+                lbl_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                badges_row.addWidget(lbl_badge)
+            badges_row.addStretch(1)
+            info_col.addLayout(badges_row)
             dim_lbl = QLabel(
                 f"{self.item.image_width} × {self.item.image_height}  ·  {format_size(self.item.size_bytes)}"
             )
@@ -210,13 +223,19 @@ class ClipboardCard(QFrame):
             top_row.addLayout(info_col, 1)
 
         elif self.item.item_type == "color":
-            parsed_hex = parse_color_hex(self.item.text_content or "") or "#FFFFFF"
+            parsed_hex = parse_color_hex(self.item.text_content or self.item.preview_text) or "#FFFFFF"
             swatch = ColorSwatch(parsed_hex)
             top_row.addWidget(swatch, 0, Qt.AlignVCenter)
             col_box = QVBoxLayout()
             col_box.setContentsMargins(0, 0, 0, 0)
             col_box.setSpacing(2)
-            title = QLabel((self.item.text_content or "").strip())
+            if self.item.label:
+                lbl_badge = QLabel(self.item.label)
+                lbl_badge.setObjectName("TypeBadge")
+                lbl_badge.setProperty("kind", "label")
+                lbl_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                col_box.addWidget(lbl_badge)
+            title = QLabel((self.item.text_content or self.item.preview_text).strip())
             title.setStyleSheet(
                 'font-family: "Inconsolata", "DejaVu Sans Mono", monospace; '
                 "font-size: 13px; font-weight: 600; color: #F5F5F5;"
@@ -232,13 +251,25 @@ class ClipboardCard(QFrame):
             text_col.setContentsMargins(0, 0, 0, 0)
             text_col.setSpacing(3)
 
-            if self.item.item_type in ("code", "url", "file"):
-                badge_map = {"code": "CODE", "url": "LINK", "file": "FILE"}
-                badge = QLabel(badge_map[self.item.item_type])
-                badge.setObjectName("TypeBadge")
-                badge.setProperty("kind", self.item.item_type)
-                badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-                text_col.addWidget(badge)
+            if self.item.item_type in ("code", "url", "file") or self.item.label:
+                badges_row = QHBoxLayout()
+                badges_row.setContentsMargins(0, 0, 0, 0)
+                badges_row.setSpacing(5)
+                if self.item.label:
+                    lbl_badge = QLabel(self.item.label)
+                    lbl_badge.setObjectName("TypeBadge")
+                    lbl_badge.setProperty("kind", "label")
+                    lbl_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                    badges_row.addWidget(lbl_badge)
+                if self.item.item_type in ("code", "url", "file"):
+                    badge_map = {"code": "CODE", "url": "LINK", "file": "FILE"}
+                    badge = QLabel(badge_map[self.item.item_type])
+                    badge.setObjectName("TypeBadge")
+                    badge.setProperty("kind", self.item.item_type)
+                    badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                    badges_row.addWidget(badge)
+                badges_row.addStretch(1)
+                text_col.addLayout(badges_row)
 
             preview = QLabel(self.item.preview_text or "")
             preview.setWordWrap(True)
@@ -310,17 +341,20 @@ class ClipboardCard(QFrame):
 
         content_col.addLayout(top_row)
 
-        # Metadata footer line inside card
+        # Metadata footer line inside card (uses precomputed char/line counts for lightweight RAM)
         meta_parts = []
         if self.item.pinned:
             meta_parts.append("Pinned")
-        if self.item.item_type != "image" and self.item.text_content:
-            char_cnt = len(self.item.text_content)
-            line_cnt = self.item.text_content.count("\n") + 1
-            if line_cnt > 1:
-                meta_parts.append(f"{char_cnt} chars · {line_cnt} lines")
-            else:
-                meta_parts.append(f"{char_cnt} chars")
+        if self.item.item_type != "image":
+            char_cnt = self.item.char_count or (len(self.item.text_content) if self.item.text_content else 0)
+            line_cnt = self.item.line_count or (
+                (self.item.text_content.count("\n") + 1) if self.item.text_content else 1
+            )
+            if char_cnt > 0:
+                if line_cnt > 1:
+                    meta_parts.append(f"{char_cnt:,} chars · {line_cnt} lines")
+                else:
+                    meta_parts.append(f"{char_cnt:,} chars")
         meta_parts.append(format_relative_time(self.item.updated_at, time.time()))
         if self.item.source_app:
             short_app = self.item.source_app.split()[0][:18]
@@ -414,14 +448,37 @@ class ClipboardCard(QFrame):
         menu = QMenu(self)
         act_paste = menu.addAction(svg_icon("bolt", ACCENT, 14), "Paste now")
         act_copy = menu.addAction(svg_icon("copy", "#E5E5E5", 14), "Copy only")
+
+        transform_actions = {}
+        if self.item.item_type != "image":
+            t_menu = menu.addMenu(svg_icon("edit", ACCENT, 14), "Transform & Paste")
+            for mode, lbl in (
+                ("strip_single_line", "Single line (strip newlines)"),
+                ("strip_trim", "Trim whitespace"),
+                ("pretty_json", "Pretty-print JSON"),
+                ("minify_json", "Minify JSON"),
+                ("url_decode", "URL decode"),
+                ("url_encode", "URL encode"),
+                ("base64_decode", "Base64 decode"),
+                ("base64_encode", "Base64 encode"),
+                ("upper", "UPPERCASE"),
+                ("lower", "lowercase"),
+            ):
+                act_t = t_menu.addAction(lbl)
+                transform_actions[act_t] = mode
+
         menu.addSeparator()
         act_pin = menu.addAction(
             svg_icon("pin_filled" if self.item.pinned else "pin", PIN_GOLD if self.item.pinned else "#E5E5E5", 14),
             "Unpin" if self.item.pinned else "Pin item",
         )
+        act_label = menu.addAction(
+            svg_icon("star" if not self.item.label else "star_filled", PIN_GOLD, 14),
+            f"Edit Label ({self.item.label})…" if self.item.label else "Set Alias / Label…",
+        )
         act_sel = menu.addAction(
             svg_icon("check", SELECT_CYAN if self._multi_selected else "#E5E5E5", 14),
-            "Unselect" if self._multi_selected else "Select for batch dump",
+            "Unselect" if self._multi_selected else "Select for batch / queue",
         )
         act_edit = None
         act_prev = None
@@ -436,12 +493,16 @@ class ClipboardCard(QFrame):
         act_del = menu.addAction(svg_icon("trash", DANGER, 14), "Delete")
 
         chosen = menu.exec_(event.globalPos())
-        if chosen == act_paste:
+        if chosen in transform_actions:
+            self.transform_paste_requested.emit(self.item.id, transform_actions[chosen])
+        elif chosen == act_paste:
             self.paste_requested.emit(self.item.id)
         elif chosen == act_copy:
             self.copy_requested.emit(self.item.id)
         elif chosen == act_pin:
             self.pin_requested.emit(self.item.id)
+        elif chosen == act_label:
+            self.label_requested.emit(self.item.id)
         elif chosen == act_sel:
             self.select_toggled.emit(self.item.id)
         elif act_edit and chosen == act_edit:

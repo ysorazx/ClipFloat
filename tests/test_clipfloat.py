@@ -30,6 +30,7 @@ from clipfloat.classifier import (
     is_sensitive_window_title,
     looks_like_password_or_secret,
     parse_color_hex,
+    transform_text,
 )
 from clipfloat.config import (
     ClipFloatConfig,
@@ -146,6 +147,9 @@ class TestClassifierAndConfig(unittest.TestCase):
             self.assertTrue(defaults.auto_check_updates_on_boot)
             self.assertFalse(defaults.anti_screenshot)
             self.assertTrue(defaults.block_browser_passwords)
+            self.assertFalse(defaults.auto_clear_unpinned_enabled)
+            self.assertEqual(defaults.auto_clear_unpinned_minutes, 30)
+            self.assertFalse(defaults.clear_unpinned_on_lock)
 
             cfg = ClipFloatConfig(
                 max_history=123,
@@ -153,6 +157,9 @@ class TestClassifierAndConfig(unittest.TestCase):
                 max_gif_cache_mb=60.0,
                 auto_update=True,
                 anti_screenshot=True,
+                auto_clear_unpinned_enabled=True,
+                auto_clear_unpinned_minutes=15,
+                clear_unpinned_on_lock=True,
                 window_opacity=0.92,
                 dump_separator=" | ",
                 dump_hotkey="<Super><Alt>v",
@@ -166,6 +173,9 @@ class TestClassifierAndConfig(unittest.TestCase):
             self.assertAlmostEqual(loaded.max_gif_cache_mb, 60.0)
             self.assertTrue(loaded.auto_update)
             self.assertTrue(loaded.anti_screenshot)
+            self.assertTrue(loaded.auto_clear_unpinned_enabled)
+            self.assertEqual(loaded.auto_clear_unpinned_minutes, 15)
+            self.assertTrue(loaded.clear_unpinned_on_lock)
             self.assertEqual(len(loaded.recent_gifs), 1)
             self.assertAlmostEqual(loaded.window_opacity, 0.92)
             self.assertEqual(loaded.dump_separator, " | ")
@@ -211,6 +221,36 @@ class TestClassifierAndConfig(unittest.TestCase):
                 looks_like_password_or_secret(safe, from_browser=True),
                 f"False positive password detection on: {safe!r}",
             )
+
+    def test_quick_text_transforms(self) -> None:
+        out, _ = transform_text("  hello   \n  world   \n\n  42  ", "strip_single_line")
+        self.assertEqual(out, "hello world 42")
+
+        out, _ = transform_text("  a  \n  b  ", "strip_trim")
+        self.assertEqual(out, "a\nb")
+
+        out, _ = transform_text('{"b":1,"a":[2,3]}', "pretty_json")
+        self.assertIn('\n  "b": 1,', out or "")
+        out_min, _ = transform_text(out or "", "minify_json")
+        self.assertEqual(out_min, '{"b":1,"a":[2,3]}')
+        bad, err = transform_text("not json", "pretty_json")
+        self.assertIsNone(bad)
+        self.assertIn("Invalid JSON", err)
+
+        out, _ = transform_text("hello%20world%21", "url_decode")
+        self.assertEqual(out, "hello world!")
+        out_enc, _ = transform_text("a b/c", "url_encode")
+        self.assertEqual(out_enc, "a%20b%2Fc")
+
+        b64, _ = transform_text("ClipFloat 42", "base64_encode")
+        self.assertEqual(b64, "Q2xpcEZsb2F0IDQy")
+        dec, _ = transform_text(b64 or "", "base64_decode")
+        self.assertEqual(dec, "ClipFloat 42")
+        bad_b64, _ = transform_text("%%%not-base64%%%", "base64_decode")
+        self.assertIsNone(bad_b64)
+
+        self.assertEqual(transform_text("Abc", "upper")[0], "ABC")
+        self.assertEqual(transform_text("Abc", "lower")[0], "abc")
 
     def test_public_gif_html_parsers(self) -> None:
         fake_giphy = (
@@ -320,6 +360,30 @@ class TestStorageAndLimits(unittest.TestCase):
         self.store.enforce_limits(self.cfg)
         _, _, pinned_after = self.store.counts()
         self.assertEqual(pinned_after, 1)
+
+    def test_labels_and_lightweight_queries(self) -> None:
+        self.cfg.max_history = 50
+        big_text = ("line of text\n" * 400).strip()
+        it = self.store.add_text(big_text, self.cfg, source_app="code")
+        assert it is not None
+        labeled = self.store.set_label(it.id, "ssh-42-config")
+        assert labeled is not None
+        self.assertEqual(labeled.label, "ssh-42-config")
+
+        # Search by alias/label finds item even though label isn't inside text_content!
+        found = self.store.list_items(query="ssh-42", lightweight=True)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].id, it.id)
+        self.assertEqual(found[0].label, "ssh-42-config")
+        # Lightweight mode omits >512B text_content from RAM while preserving char/line metadata
+        self.assertIsNone(found[0].text_content)
+        self.assertEqual(found[0].char_count, len(big_text))
+        self.assertEqual(found[0].line_count, big_text.count("\n") + 1)
+
+        # Full get_item still returns full text_content
+        full = self.store.get_item(it.id)
+        assert full is not None
+        self.assertEqual(full.text_content, big_text)
 
     def test_deduplication_bumps_to_top(self) -> None:
         self.store.add_text("alpha", self.cfg)
@@ -472,6 +536,9 @@ class TestHttpsUpdaterSecurityAndInstall(unittest.TestCase):
             self.assertTrue((bin_dir / "clipfloat-trigger").is_file())
             meta = json.loads((app_dir / ".version.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["commit"], "abcdef1234567890")
+            # Launcher must preserve active Python executable (or venv python)
+            launcher_txt = (bin_dir / "clipfloat").read_text(encoding="utf-8")
+            self.assertIn("-m clipfloat.main", launcher_txt)
 
 
 class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
@@ -599,6 +666,94 @@ class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
             popup.hide()
             app.processEvents()
             self.assertFalse(popup._gif_tab._playing)
+
+            popup.close()
+            media.shutdown()
+            store.close()
+            x11.close()
+            app.processEvents()
+
+    def test_v24_keyboard_picking_card_pagination_labels_and_queue_ui(self) -> None:
+        """Verify Clipboard pagination (30-by-30), keyboard Enter/Arrows on expression tabs, labels & queue UI."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtWidgets import QApplication
+        from clipfloat.media_loader import MediaLoader
+        from clipfloat.ui_popup import ClipFloatPopup
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = ClipboardStore(db_path=base / "v24.db", blobs_dir=base / "blobs")
+            cfg = ClipFloatConfig(max_history=80, window_width=412, window_height=570, _path=base / "c.json")
+            x11 = X11Bridge()
+            media = MediaLoader(max_gif_cache_mb=50.0)
+
+            for i in range(65):
+                store.add_text(f"Item number {i} payload", cfg, source_app="code")
+            top_item = store.list_items(limit=1)[0]
+            store.set_label(top_item.id, "my-alias")
+
+            popup = ClipFloatPopup(store, cfg, x11, media)
+            inserted_exprs = []
+            queued_payloads = []
+            transformed_pastes = []
+            popup.paste_expression_requested.connect(lambda t: inserted_exprs.append(t))
+            popup.queue_items_requested.connect(lambda lst: queued_payloads.append(lst))
+            popup.paste_text_requested.connect(lambda t, _c: transformed_pastes.append(t))
+
+            popup.show()
+            popup.refresh_list()
+            app.processEvents()
+            self.assertEqual(len(popup._visible_items), 65)
+            self.assertEqual(popup._rendered_card_count, 30)
+            popup._set_highlight_index(35)
+            self.assertGreaterEqual(popup._rendered_card_count, 36)
+
+            # 2. Card transform & paste works cleanly
+            json_it = store.add_text('{"k":1}', cfg, source_app="code")
+            assert json_it is not None
+            popup._on_card_transform_paste(json_it.id, "pretty_json")
+            self.assertEqual(len(transformed_pastes), 1)
+            self.assertIn('\n  "k": 1\n', transformed_pastes[0])
+
+            # 3. Queue UI bar & DumpDrawer Queue 1x1
+            popup.show()
+            app.processEvents()
+            popup.open_dump_drawer()
+            app.processEvents()
+            popup._dump_drawer.trigger_queue_all()
+            self.assertEqual(len(queued_payloads), 1)
+            self.assertGreater(len(queued_payloads[0]), 10)
+            popup.show()
+            popup.set_queue_state(4, 4)
+            self.assertTrue(popup._queue_bar.isVisible())
+            popup.set_queue_state(0, 0)
+            self.assertFalse(popup._queue_bar.isVisible())
+
+            # 4. Keyboard-first picking (Arrows + Enter) across Emoji, GIF, Kaomoji, Symbols
+            popup.keep_open = True
+            popup.switch_master_tab(popup.TAB_EMOJI)
+            popup._emoji_tab.refresh("morocco")
+            self.assertTrue(popup._emoji_tab.activate_current())
+            self.assertEqual(inserted_exprs[-1], "🇲🇦")
+
+            popup.switch_master_tab(popup.TAB_KAOMOJI)
+            popup._kaomoji_tab.refresh("shrug")
+            self.assertTrue(popup._kaomoji_tab.move_selection(1, 0))
+            self.assertTrue(popup._kaomoji_tab.activate_current())
+            self.assertGreaterEqual(len(inserted_exprs), 2)
+
+            popup.switch_master_tab(popup.TAB_SYMBOLS)
+            popup._symbols_tab.refresh("arrow")
+            self.assertTrue(popup._symbols_tab.move_selection(1, 0))
+            self.assertTrue(popup._symbols_tab.activate_current())
+            self.assertGreaterEqual(len(inserted_exprs), 3)
+
+            popup.switch_master_tab(popup.TAB_GIF)
+            app.processEvents()
+            self.assertTrue(popup._gif_tab.move_selection(1, 0))
+            self.assertTrue(popup._gif_tab.activate_current())
+            self.assertGreaterEqual(len(inserted_exprs), 4)
 
             popup.close()
             media.shutdown()

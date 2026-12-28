@@ -268,9 +268,9 @@ QPushButton#EmojiTile {{
     font-size: 10px;
     color: {TEXT_SECONDARY};
 }}
-QPushButton#EmojiTile:hover {{
+QPushButton#EmojiTile:hover, QPushButton#EmojiTile[kbFocused="true"] {{
     background-color: #33333A;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(96, 205, 255, 0.65);
 }}
 
 QPushButton#KaomojiTile {{
@@ -283,9 +283,9 @@ QPushButton#KaomojiTile {{
     font-size: 12px;
     padding: 4px 6px;
 }}
-QPushButton#KaomojiTile:hover {{
+QPushButton#KaomojiTile:hover, QPushButton#KaomojiTile[kbFocused="true"] {{
     background-color: {SURFACE_CARD_HOVER};
-    border: 1px solid rgba(96, 205, 255, 0.48);
+    border: 1px solid rgba(96, 205, 255, 0.62);
 }}
 
 QPushButton#AsciiArtTile {{
@@ -299,9 +299,9 @@ QPushButton#AsciiArtTile {{
     padding: 8px 10px;
     text-align: left;
 }}
-QPushButton#AsciiArtTile:hover {{
+QPushButton#AsciiArtTile:hover, QPushButton#AsciiArtTile[kbFocused="true"] {{
     background-color: {SURFACE_CARD_HOVER};
-    border: 1px solid rgba(96, 205, 255, 0.55);
+    border: 1px solid rgba(96, 205, 255, 0.65);
     color: #FFFFFF;
 }}
 
@@ -315,9 +315,9 @@ QPushButton#SymbolTile {{
     font-size: 16px;
     padding: 0px;
 }}
-QPushButton#SymbolTile:hover {{
+QPushButton#SymbolTile:hover, QPushButton#SymbolTile[kbFocused="true"] {{
     background-color: {SURFACE_CARD_HOVER};
-    border: 1px solid rgba(96, 205, 255, 0.50);
+    border: 1px solid rgba(96, 205, 255, 0.65);
     color: #FFFFFF;
 }}
 
@@ -375,6 +375,11 @@ QLabel#TypeBadge[kind="color"] {{
 QLabel#TypeBadge[kind="image"] {{
     background-color: rgba(180, 160, 255, 0.16);
     color: #C8B8FF;
+}}
+QLabel#TypeBadge[kind="label"] {{
+    background-color: rgba(245, 183, 73, 0.20);
+    color: #FFD27D;
+    border: 1px solid rgba(245, 183, 73, 0.35);
 }}
 
 QLabel#MetaLabel {{

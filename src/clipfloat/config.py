@@ -121,6 +121,9 @@ class ClipFloatConfig:
     auto_update: bool = False
     anti_screenshot: bool = False
     block_browser_passwords: bool = True
+    auto_clear_unpinned_enabled: bool = False
+    auto_clear_unpinned_minutes: int = 30
+    clear_unpinned_on_lock: bool = False
     gif_provider: str = "klipy"  # "klipy" | "giphy"
     gif_api_key: str = ""
     gif_paste_mode: str = "url"  # "url" | "image"
@@ -158,6 +161,7 @@ class ClipFloatConfig:
         self.max_item_size_mb = max(0.5, min(float(self.max_item_size_mb), 100.0))
         self.max_image_cache_mb = max(5.0, min(float(self.max_image_cache_mb), 1000.0))
         self.max_gif_cache_mb = max(10.0, min(float(self.max_gif_cache_mb), 500.0))
+        self.auto_clear_unpinned_minutes = max(1, min(int(self.auto_clear_unpinned_minutes), 480))
         self.paste_delay_ms = max(20, min(int(self.paste_delay_ms), 500))
         self.window_opacity = max(0.60, min(float(self.window_opacity), 1.0))
         self.window_width = max(320, min(int(self.window_width), 680))

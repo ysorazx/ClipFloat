@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -11,9 +12,21 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
-from PyQt5.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import (
+    QBuffer,
+    QByteArray,
+    QIODevice,
+    QMimeData,
+    QObject,
+    QPoint,
+    QRectF,
+    Qt,
+    QTimer,
+    QUrl,
+    pyqtSignal,
+)
 from PyQt5.QtGui import (
     QClipboard,
     QColor,
@@ -175,6 +188,7 @@ class ClipFloatDaemon(QObject):
 
     _boot_update_checked = pyqtSignal(object, int)
     _auto_update_finished = pyqtSignal(bool, str)
+    _screen_locked = pyqtSignal()
 
     def __init__(self, app: QApplication) -> None:
         super().__init__()
@@ -195,9 +209,19 @@ class ClipFloatDaemon(QObject):
         self._skip_persist_owner = 0
         self._prev_win = 0
         self._prev_class = ""
+        self._last_activity_at = time.monotonic()
+
+        # Sequential FIFO Paste Queue
+        self._paste_queue: List[str] = []
+        self._queue_total = 0
+
+        # Screen-lock watcher subprocess handle (0% idle CPU via blocking dbus-monitor read)
+        self._lock_proc: Optional[subprocess.Popen] = None
+        self._lock_stop_event = threading.Event()
 
         self._boot_update_checked.connect(self._on_boot_update_checked)
         self._auto_update_finished.connect(self._on_auto_update_finished)
+        self._screen_locked.connect(lambda: self._wipe_unpinned_silently("screen_lock"))
 
         self._toast = _CursorToast()
 
@@ -213,6 +237,10 @@ class ClipFloatDaemon(QObject):
         self.popup.dump_hotkey_apply_requested.connect(self._on_apply_dump_hotkey)
         self.popup.history_cleared.connect(self._on_history_cleared)
         self.popup.restart_requested.connect(self.restart_in_place)
+        self.popup.queue_items_requested.connect(self.set_paste_queue)
+        self.popup.queue_clear_requested.connect(self.clear_paste_queue)
+        self.popup.queue_paste_next_requested.connect(self.pop_and_paste_next)
+        self.popup.privacy_settings_changed.connect(self._sync_lock_watcher)
 
         # Debounced clipboard capture
         self._clip_timer = QTimer(self)
@@ -233,9 +261,20 @@ class ClipFloatDaemon(QObject):
         self._server.newConnection.connect(self._on_ipc_connection)
         self._start_ipc_server()
 
-        # Optional tray icon
+        # Optional tray icon (keep strong reference to QMenu to prevent GC!)
         self._tray: Optional[QSystemTrayIcon] = None
+        self._tray_menu: Optional[QMenu] = None
+        self._tray_pause_act: Optional[QAction] = None
         self._setup_tray()
+
+        # Inactivity auto-clear check every 30s (only wipes when enabled in Settings)
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setInterval(30000)
+        self._idle_timer.timeout.connect(self._check_idle_expiry)
+        self._idle_timer.start()
+
+        # Optional screen-lock wipeout monitor
+        self._sync_lock_watcher()
 
         # Clean POSIX signal wakeup timer
         self._sig_timer = QTimer(self)
@@ -315,8 +354,16 @@ class ClipFloatDaemon(QObject):
         act_open.triggered.connect(lambda: self.show_popup(open_dump=False))
         act_dump = QAction("Dump Everything…", menu)
         act_dump.triggered.connect(lambda: self.show_popup(open_dump=True))
+        act_pause = QAction("Pause Capture", menu)
+        act_pause.setCheckable(True)
+        act_pause.triggered.connect(lambda: self.popup._toggle_pause())
+        act_upd = QAction("Check for Updates…", menu)
+        act_upd.triggered.connect(self._tray_open_updates)
         menu.addAction(act_open)
         menu.addAction(act_dump)
+        menu.addSeparator()
+        menu.addAction(act_pause)
+        menu.addAction(act_upd)
         menu.addSeparator()
         act_quit = QAction("Quit ClipFloat", menu)
         act_quit.triggered.connect(self.shutdown)
@@ -327,6 +374,98 @@ class ClipFloatDaemon(QObject):
         )
         tray.show()
         self._tray = tray
+        self._tray_menu = menu
+        self._tray_pause_act = act_pause
+
+    def _tray_open_updates(self) -> None:
+        self.show_popup(open_dump=False)
+        self.popup.open_settings_drawer()
+        self.popup._settings_drawer._on_check_updates_clicked()
+
+    # ── Shared-PC Privacy: Idle Auto-Clear & Screen-Lock Wipeout ──
+
+    def _touch_activity(self) -> None:
+        self._last_activity_at = time.monotonic()
+
+    def _check_idle_expiry(self) -> None:
+        if not self.config.auto_clear_unpinned_enabled:
+            return
+        limit_secs = max(60, int(self.config.auto_clear_unpinned_minutes) * 60)
+        if (time.monotonic() - self._last_activity_at) >= limit_secs:
+            self._wipe_unpinned_silently("idle_timeout")
+            self._touch_activity()
+
+    def _wipe_unpinned_silently(self, _reason: str = "") -> None:
+        _, unpinned, _ = self.store.counts()
+        if unpinned <= 0:
+            return
+        self.store.clear_unpinned()
+        self._last_internal_hash = ""
+        if self.popup.isVisible():
+            self.popup.refresh_list()
+
+    def _sync_lock_watcher(self) -> None:
+        if self.config.clear_unpinned_on_lock:
+            self._start_lock_watcher()
+        else:
+            self._stop_lock_watcher()
+
+    def _start_lock_watcher(self) -> None:
+        if self._lock_proc is not None and self._lock_proc.poll() is None:
+            return
+        dbus_mon = shutil.which("dbus-monitor")
+        if not dbus_mon:
+            return
+        self._lock_stop_event.clear()
+
+        def _watch() -> None:
+            try:
+                proc = subprocess.Popen(
+                    [
+                        dbus_mon,
+                        "--session",
+                        "type='signal',interface='org.gnome.ScreenSaver',member='ActiveChanged'",
+                        "type='signal',interface='org.freedesktop.ScreenSaver',member='ActiveChanged'",
+                        "type='signal',interface='org.cinnamon.ScreenSaver',member='ActiveChanged'",
+                        "type='signal',interface='org.mate.ScreenSaver',member='ActiveChanged'",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    bufsize=1,
+                )
+                self._lock_proc = proc
+                assert proc.stdout is not None
+                expect_bool = False
+                for line in proc.stdout:
+                    if self._lock_stop_event.is_set():
+                        break
+                    s = line.strip()
+                    if "member=ActiveChanged" in s:
+                        expect_bool = True
+                    elif expect_bool and "boolean true" in s:
+                        expect_bool = False
+                        self._screen_locked.emit()
+                    elif expect_bool and "boolean false" in s:
+                        expect_bool = False
+            except Exception:
+                pass
+
+        threading.Thread(target=_watch, daemon=True, name="clipfloat-lock-watch").start()
+
+    def _stop_lock_watcher(self) -> None:
+        self._lock_stop_event.set()
+        proc = self._lock_proc
+        self._lock_proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
     # ── IPC Handling ──────────────────────────────────────────────
 
@@ -355,7 +494,12 @@ class ClipFloatDaemon(QObject):
             self.show_popup(open_dump=True)
             reply = "OK\n"
         elif cmd == "quick-dump":
+            self._touch_activity()
             self.global_quick_dump()
+            reply = "OK\n"
+        elif cmd == "paste-next":
+            self._touch_activity()
+            self.pop_and_paste_next()
             reply = "OK\n"
         elif cmd == "status":
             total, unpinned, pinned = self.store.counts()
@@ -390,12 +534,78 @@ class ClipFloatDaemon(QObject):
             self.show_popup(open_dump=False)
 
     def show_popup(self, open_dump: bool = False) -> None:
+        self._touch_activity()
         if not self.popup.isVisible():
             self._remember_active_window()
         self.popup.show_at_cursor(open_dump=open_dump)
 
+    # ── Sequential FIFO Paste Queue ───────────────────────────────
+
+    def set_paste_queue(self, texts: List[str]) -> None:
+        clean = [t for t in texts if t is not None and t != ""]
+        self._paste_queue = list(clean)
+        self._queue_total = len(self._paste_queue)
+        self.popup.set_queue_state(len(self._paste_queue), self._queue_total)
+        if self._queue_total > 0:
+            hk = format_hotkey_label(self.config.dump_hotkey)
+            self._toast.show_message(
+                f"Queued {self._queue_total} — {hk} pastes 1 by 1",
+                self.x11,
+                ok=True,
+                duration_ms=1700,
+            )
+
+    def clear_paste_queue(self) -> None:
+        self._paste_queue.clear()
+        self._queue_total = 0
+        self.popup.set_queue_state(0, 0)
+
+    def pop_and_paste_next(self) -> None:
+        """Pop the next queued item and auto-paste it into the active window."""
+        if self.popup.isVisible():
+            self.popup.dismiss()
+        else:
+            self._remember_active_window()
+
+        if not self._paste_queue:
+            self._toast.show_message("Paste Queue is empty", self.x11, ok=False)
+            self.popup.set_queue_state(0, 0)
+            return
+
+        next_text = self._paste_queue.pop(0)
+        remaining = len(self._paste_queue)
+        done_num = max(1, self._queue_total - remaining)
+        total = max(done_num, self._queue_total)
+        if remaining == 0:
+            self._queue_total = 0
+        self.popup.set_queue_state(remaining, self._queue_total)
+
+        self._push_raw_text_to_clipboard(next_text)
+        is_term = is_matching_app(self._prev_class, self.config.terminal_apps)
+        if self._prev_win:
+            self.x11.activate_window(self._prev_win)
+        delay = max(110, self.config.paste_delay_ms)
+        if self.x11.can_auto_paste():
+            QTimer.singleShot(
+                delay, lambda term=is_term: self.x11.send_paste_shortcut(is_terminal=term)
+            )
+            msg = (
+                f"Pasted {done_num}/{total} · Queue done"
+                if remaining == 0
+                else f"Pasted {done_num}/{total} · {remaining} left"
+            )
+            self._toast.show_message(msg, self.x11, ok=True, duration_ms=1300)
+        else:
+            self._toast.show_message(
+                f"Copied {done_num}/{total} — press Ctrl+V", self.x11, ok=True, duration_ms=1300
+            )
+
     def global_quick_dump(self) -> None:
-        """Instantly merge & paste clipboard history into active window WITHOUT opening popup."""
+        """Pop next Paste Queue item if active, else merge & paste history without opening popup."""
+        if self._paste_queue:
+            self.pop_and_paste_next()
+            return
+
         if self.popup.isVisible():
             self.popup.dismiss()
         else:
@@ -519,10 +729,45 @@ class ClipFloatDaemon(QObject):
             return
 
         self._skip_persist_owner = 0
+        self._touch_activity()
         saved: Optional[ClipboardItem] = None
 
+        # 1. Real local files copied in Nautilus/Dolphin/Thunar (even when plain text paths also exist)
+        local_files: List[str] = []
+        if mime.hasUrls():
+            for u in mime.urls():
+                if u.isValid() and u.isLocalFile():
+                    lf = u.toLocalFile()
+                    if lf and os.path.exists(lf):
+                        local_files.append(lf)
+
+        # 2. Browser "Copy Image" often puts BOTH image/png AND HTML <img> / image URL text!
         has_img = mime.hasImage()
-        if has_img and not raw_text.strip():
+        raw_stripped = raw_text.strip()
+        is_browser_img_copy = False
+        if has_img:
+            if not raw_stripped:
+                is_browser_img_copy = True
+            elif mime.hasHtml() and "<img" in mime.html().lower():
+                is_browser_img_copy = True
+            elif raw_stripped.startswith(("http://", "https://")) and any(
+                ext in raw_stripped.lower()
+                for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+            ):
+                is_browser_img_copy = True
+
+        if local_files:
+            joined = "\n".join(local_files)
+            h = hashlib.sha256(b"text:" + joined.encode("utf-8")).hexdigest()
+            if h != self._last_internal_hash:
+                saved = self.store.add_text(
+                    joined,
+                    self.config,
+                    source_app=owner_class,
+                    mime_type="text/uri-list",
+                    force_type="file",
+                )
+        elif is_browser_img_copy:
             img = self.clipboard.image(QClipboard.Clipboard)
             if isinstance(img, QImage) and not img.isNull():
                 ba = QByteArray()
@@ -541,7 +786,7 @@ class ClipFloatDaemon(QObject):
                             self.config,
                             source_app=owner_class,
                         )
-        elif mime.hasUrls() and not raw_text.strip():
+        elif mime.hasUrls() and not raw_stripped:
             urls = [u.toLocalFile() or u.toString() for u in mime.urls() if u.isValid()]
             joined = "\n".join(u for u in urls if u)
             if joined:
@@ -554,7 +799,7 @@ class ClipFloatDaemon(QObject):
                         mime_type="text/uri-list",
                         force_type="file",
                     )
-        elif raw_text and raw_text.strip():
+        elif raw_stripped:
             h = hashlib.sha256(b"text:" + raw_text.encode("utf-8")).hexdigest()
             if h != self._last_internal_hash:
                 saved = self.store.add_text(
@@ -586,6 +831,22 @@ class ClipFloatDaemon(QObject):
                 return False
             self.clipboard.setImage(img, QClipboard.Clipboard)
             return True
+        if item.item_type == "file" and item.text_content:
+            lines = [ln.strip() for ln in item.text_content.splitlines() if ln.strip()]
+            existing_paths = []
+            for ln in lines:
+                path_str = QUrl(ln).toLocalFile() if ln.startswith("file://") else os.path.expanduser(ln)
+                if path_str and os.path.exists(path_str):
+                    existing_paths.append(path_str)
+            if existing_paths and len(existing_paths) == len(lines):
+                urls = [QUrl.fromLocalFile(p) for p in existing_paths]
+                mime = QMimeData()
+                mime.setUrls(urls)
+                mime.setText(item.text_content)
+                gnome_payload = ("copy\n" + "\n".join(u.toString() for u in urls)).encode("utf-8")
+                mime.setData("x-special/gnome-copied-files", QByteArray(gnome_payload))
+                self.clipboard.setMimeData(mime, QClipboard.Clipboard)
+                return True
         if item.text_content is not None:
             self.clipboard.setText(item.text_content, QClipboard.Clipboard)
             return True
@@ -647,7 +908,15 @@ class ClipFloatDaemon(QObject):
         buf.close()
         self._ignore_until = time.monotonic() + 0.85
         self._last_internal_hash = hashlib.sha256(b"img:" + bytes(ba)).hexdigest()
-        self.clipboard.setImage(img, QClipboard.Clipboard)
+        mime = QMimeData()
+        try:
+            raw_gif = Path(local_path).read_bytes()
+            if raw_gif.startswith((b"GIF87a", b"GIF89a")):
+                mime.setData("image/gif", QByteArray(raw_gif))
+        except OSError:
+            pass
+        mime.setImageData(img)
+        self.clipboard.setMimeData(mime, QClipboard.Clipboard)
         self._perform_auto_paste()
 
     def _on_history_cleared(self) -> None:
@@ -676,6 +945,10 @@ class ClipFloatDaemon(QObject):
 
     def _on_pause_toggled(self, paused: bool) -> None:
         self.paused = paused
+        if self._tray_pause_act is not None:
+            self._tray_pause_act.blockSignals(True)
+            self._tray_pause_act.setChecked(paused)
+            self._tray_pause_act.blockSignals(False)
 
     def _on_apply_hotkey(self, binding: str) -> None:
         ok, msg = register_gnome_hotkey(binding)
@@ -694,6 +967,8 @@ class ClipFloatDaemon(QObject):
 
     def shutdown(self) -> None:
         self._watchdog.stop()
+        self._idle_timer.stop()
+        self._stop_lock_watcher()
         self.media.shutdown()
         self._server.close()
         sock_path = get_socket_path()

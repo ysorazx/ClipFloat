@@ -176,7 +176,7 @@ How the self-updater stays safe:
 | **`Super + V`** *(Win + V)* | **Global (anywhere)** | Summons / closes ClipFloat right at your mouse cursor |
 | **`Super + Alt + V`** *(Win + Alt + V)* | **Global (anywhere)** | **Instant Dump Everything** — merges & pastes your history directly into Discord, terminal, browser, or any focused app **without opening the popup** |
 | **`Ctrl + 1` – `Ctrl + 5`** | Inside popup | Switch master tabs: `1` Clipboard · `2` Emoji · `3` GIF · `4` Kaomoji · `5` Symbols |
-| **`Enter`** / **Click** | Inside popup | Auto-pastes selected item into your previous window (`Shift+Enter` copies without pasting) |
+| **`Enter`** / **Click** | Inside popup | Auto-pastes selected clipboard item **or** inserts the highlighted Emoji / GIF / Kaomoji / Symbol (`Shift+Enter` copies clipboard item without pasting; arrow keys navigate tiles!) |
 | **`1` – `9`** | Inside popup *(empty search)* | Instant-pastes the top 9 clipboard items |
 | **`Ctrl + D`** | Inside popup | Opens the **Dump Everything** drawer (choose scope, order, separator, Copy, Export) |
 | **`Ctrl + ,`** | Inside popup | Opens **Settings** (change your history limit, hotkeys, opacity, GIF API key, ignored apps) |
@@ -213,14 +213,14 @@ How the self-updater stays safe:
 | :--- | :--- |
 | **Floating at Mouse** | Queries live X11 root pointer `(x, y)` on every summon, offsets slightly so you don't misclick card #1, and clamps cleanly inside the active monitor's available work area (multi-monitor safe). |
 | **5 Master Tabs** | **Clipboard** (`Ctrl+1`), **Emoji** (`Ctrl+2`), **GIF** (`Ctrl+3`), **Kaomoji / ASCII** (`Ctrl+4`), **Symbols** (`Ctrl+5`) — unified search bar filters whichever tab you're on in real time. |
-| **Smart Content Cards** | Automatically classifies **Code** (monospace preview + `CODE` badge), **Images** (rounded thumbnail + exact `W×H` & file size + inline lightbox preview), **Links** (`LINK` badge + 1-click browser open), **Colors** (live circular swatch for `#HEX`, `rgb()`, `hsl()`), **Files**, and **Text** — with char/line counts, relative time, and source app pills. |
+| **Smart Content Cards & Aliases** | Automatically classifies **Code**, **Images** (including browser **Copy Image**), **Real Files** (re-hydrates `text/uri-list` + GNOME file copy so you can paste files into folders & Discord!), **Links**, **Colors** (live circular swatch), and **Text** — paginated 30-by-30 with lightweight DB queries. Right-click any item to **Set Alias / Label** (e.g., `ssh-42`, searchable!) or **Transform & Paste** (single-line strip, trim, Pretty/Minify JSON, URL/Base64 encode & decode, UPPER/lower). |
 | **History & Pin Limits (Windows Order)** | Configure both your **History Limit** (`5`–`10000` or `∞`) and **Pin Limit** (default `15`, configurable `1`–`500` or `∞`) inside **Settings (`⚙`)**. Follows authentic **Windows 11 chronological order**: every new copy lands strictly at the **very top** (even above pinned items), while older pinned items safely stay protected and naturally settle toward the bottom as unpinned copies prune or clear on reboot. |
-| **Home-Quota Safety** | Configurable max single item size (default `5 MB`), max total image cache (default `50 MB`), configurable **`50 MB` LRU GIF cache**, and automatic orphan-blob cleanup on disk — built for quota-limited school home directories. |
-| **Dump Everything Anywhere** | Press **`Win + Alt + V`** in Discord, Terminator, VS Code, or any browser to merge & paste your entire history **without opening the popup** (with a subtle non-focus-stealing cursor toast). Or press **`Ctrl + D`** inside ClipFloat to choose scope (`All`, `Filtered`, `Pinned`, `Selected`), order (`Oldest → Newest` / `Newest → Oldest`), custom separator (`\n`, `\n\n`, space, comma, custom), live preview, **Paste All**, **Copy**, or **Export** (`.txt` / `.md` / `.json` + image folder). |
+| **Home-Quota Safety** | Configurable max single item size (default `5 MB`), max total image cache (default `50 MB`), configurable **`50 MB` LRU GIF cache**, automatic `daemon.log` rotation (512 KB cap), and automatic orphan-blob cleanup on disk — built for quota-limited school home directories. |
+| **Dump All + FIFO Paste Queue** | Press **`Win + Alt + V`** in Discord, Terminator, VS Code, or any browser to merge & paste your entire history **without opening the popup**. Need to paste 4 items into 4 separate form fields? Click **`Queue 1×1`** in the Dump drawer or **`Queue`** in multi-select — then **`Win + Alt + V`** pops and pastes each queued item **one by one** in FIFO order! |
 | **Terminal-Aware Paste** | Inspects the focused window's `WM_CLASS` before summoning; sends **`Ctrl+Shift+V`** to terminals (`terminator`, `gnome-terminal`, `kitty`, `alacritty`, `konsole`, `tilix`, `xterm`, etc.) and **`Ctrl+V`** everywhere else. |
 | **X11 Persistence** | Detects when the X11 selection owner window closes (`XGetSelectionOwner == None`) and immediately re-asserts your latest cached entry so your clipboard never dies. |
-| **Privacy & Security Shield** | Automatically skips saving copies from **KeePassXC**, 1Password, Bitwarden, Enpass, `gnome-keyring`, password MIME hints, **browser password vaults** (`about:logins`, Chrome Password Manager, web vaults), and generated secrets/private keys while keeping **immediate `Ctrl+V` pasting intact**. Includes an optional **Anti-Screenshot Shield** (auto-hides on PrintScreen/capture tools/focus loss + hover-to-reveal Privacy Curtain). |
-| **Zero-Tofu Icons, 736 Emojis & 194 ASCII Arts** | Every UI icon is an inline **vector SVG** rendered at 2x DPI via `QtSvg`. **736 full-color Twemoji PNGs** organized into **11 clean categories** (`Faces`, `People`, `Hearts`, `Animals`, `Nature`, `Food`, `Games`, `Travel`, `Objects`, `Symbols`, `Flags`) with 96-by-96 scroll pagination, bounded LRU icon cache, and category-aware search. **194 searchable Kaomojis, multi-line ASCII Arts & Banners** across **9 categories** — 100% font-verified with zero missing glyph boxes. |
+| **Privacy & Security Shield** | Automatically skips saving copies from **KeePassXC**, 1Password, Bitwarden, Enpass, `gnome-keyring`, password MIME hints, **browser password vaults** (`about:logins`, Chrome Password Manager, web vaults), and generated secrets/private keys while keeping **immediate `Ctrl+V` pasting intact**. Includes optional **Anti-Screenshot Shield**, **Auto-clear unpinned after inactivity** (configurable minutes, default OFF), and **Clear unpinned on screen lock** (0% CPU D-Bus monitor, default OFF). |
+| **Keyboard-First 736 Emojis & 194 ASCII Arts** | Every UI icon is an inline **vector SVG** rendered at 2x DPI via `QtSvg`. **736 full-color Twemoji PNGs** organized into **11 clean categories** (`Faces`, `People`, `Hearts`, `Animals`, `Nature`, `Food`, `Games`, `Travel`, `Objects`, `Symbols`, `Flags`) with 96-by-96 scroll pagination, bounded LRU icon cache, and **Arrow + `Enter` keyboard picking**. **194 searchable Kaomojis, multi-line ASCII Arts & Banners** across **9 categories** — 100% font-verified with zero missing glyph boxes. |
 | **Modern Keyless GIFs (Memory-Hardened)** | Sleek edge-to-edge rounded cover-cropped GIF cards (zero black bars) with **keyless live search**, **10-by-10 infinite scroll**, **`50 MB` LRU disk cache**, **Discover / History / Favorites** tabs, **`QMovie.CacheNone` + viewport-only animation** (keeps idle & scroll RAM minimal), hover scrim titles, floating glass favorite pills (`★`), `URL` vs `IMG` paste mode, and optional **KLIPY v2** / **GIPHY** API key support. |
 | **Reboot Updates & Badge Dot** | Automatically checks GitHub over HTTPS after every reboot, lights up a **cyan notification dot on the top-right of the Settings (`⚙`) icon** when an update is ready, and offers an optional **Auto-Update** toggle (OFF by default) plus 1-click **Install Update** (zero SSH/git/sudo, atomic `.bak` rollback). |
 
@@ -522,7 +522,7 @@ ClipFloat/
 │       ├── ui_drawers.py         # Inline Dump All, Settings + Updates, Edit & Image drawers
 │       └── ui_tabs.py            # Paginated Emoji, Modern GIF, Kaomoji/ASCII Art & Symbols tabs
 └── tests/
-    └── test_clipfloat.py         # 21 automated unit, IPC, updater, security & memory-leak tests
+    └── test_clipfloat.py         # 24 automated unit, IPC, updater, security & memory-leak tests
 ```
 
 ---
@@ -558,7 +558,8 @@ clipfloat --stop                       # Gracefully stop background daemon
 clipfloat --restart                    # Restart background daemon cleanly
 clipfloat --toggle                     # Toggle floating popup at current mouse cursor
 clipfloat --dump                       # Open popup directly on the Dump Everything drawer
-clipfloat --quick-dump                 # Instantly dump & paste everything into active window
+clipfloat --quick-dump                 # Instantly dump & paste (or pop next item if Paste Queue active)
+clipfloat --paste-next                 # Pop and paste the next item in the FIFO Paste Queue
 clipfloat --check-update               # Check GitHub over HTTPS for a newer build (no SSH)
 clipfloat --update                     # Download, verify & install latest build over HTTPS
 clipfloat --setup-hotkey "<Super>v"    # Rebind desktop popup hotkey
@@ -597,6 +598,9 @@ Stored at `~/.local/share/clipfloat/config.json` (most options are editable live
   "auto_update": false,
   "anti_screenshot": false,
   "block_browser_passwords": true,
+  "auto_clear_unpinned_enabled": false,
+  "auto_clear_unpinned_minutes": 30,
+  "clear_unpinned_on_lock": false,
   "gif_provider": "klipy",
   "gif_api_key": "",
   "gif_paste_mode": "url",
@@ -613,7 +617,7 @@ Stored at `~/.local/share/clipfloat/config.json` (most options are editable live
 # Editable dev install (edits to src/ take effect on daemon restart)
 ./install.sh --dev
 
-# Run all 21 automated unit, SVG, C-trigger IPC, HTTPS updater, security & memory-leak stress tests
+# Run all 24 automated unit, SVG, C-trigger IPC, HTTPS updater, security & memory-leak stress tests
 QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 ```
 

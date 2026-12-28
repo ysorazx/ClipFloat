@@ -32,6 +32,9 @@ class ClipboardItem:
     created_at: float
     updated_at: float
     use_count: int
+    label: str = ""
+    char_count: int = 0
+    line_count: int = 1
 
 
 SCHEMA_SQL = """
@@ -50,7 +53,10 @@ CREATE TABLE IF NOT EXISTS items (
     pinned INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
-    use_count INTEGER NOT NULL DEFAULT 0
+    use_count INTEGER NOT NULL DEFAULT 0,
+    label TEXT NOT NULL DEFAULT '',
+    char_count INTEGER NOT NULL DEFAULT 0,
+    line_count INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_items_pinned_updated ON items(pinned DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at DESC, id DESC);
@@ -75,8 +81,35 @@ class ClipboardStore:
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self.conn.execute("PRAGMA synchronous=NORMAL;")
         self.conn.executescript(SCHEMA_SQL)
+        self._migrate_schema()
         self.conn.commit()
         self.cleanup_orphan_blobs()
+
+    def _migrate_schema(self) -> None:
+        """Add new columns idempotently for existing history.db files."""
+        cols = {
+            str(r["name"])
+            for r in self.conn.execute("PRAGMA table_info(items)").fetchall()
+        }
+        changed = False
+        if "label" not in cols:
+            self.conn.execute("ALTER TABLE items ADD COLUMN label TEXT NOT NULL DEFAULT ''")
+            changed = True
+        if "char_count" not in cols:
+            self.conn.execute("ALTER TABLE items ADD COLUMN char_count INTEGER NOT NULL DEFAULT 0")
+            changed = True
+        if "line_count" not in cols:
+            self.conn.execute("ALTER TABLE items ADD COLUMN line_count INTEGER NOT NULL DEFAULT 1")
+            changed = True
+        if changed:
+            self.conn.execute(
+                """
+                UPDATE items
+                SET char_count = LENGTH(text_content),
+                    line_count = LENGTH(text_content) - LENGTH(REPLACE(text_content, char(10), '')) + 1
+                WHERE item_type != 'image' AND text_content IS NOT NULL AND char_count = 0
+                """
+            )
 
     def close(self) -> None:
         try:
@@ -86,11 +119,18 @@ class ClipboardStore:
 
     @staticmethod
     def _row_to_item(row: sqlite3.Row) -> ClipboardItem:
+        keys = row.keys()
+        txt = row["text_content"]
+        cc = int(row["char_count"] or 0) if "char_count" in keys else 0
+        lc = int(row["line_count"] or 1) if "line_count" in keys else 1
+        if cc == 0 and txt:
+            cc = len(txt)
+            lc = txt.count("\n") + 1
         return ClipboardItem(
             id=int(row["id"]),
             content_hash=str(row["content_hash"]),
             item_type=str(row["item_type"]),
-            text_content=row["text_content"],
+            text_content=txt,
             preview_text=str(row["preview_text"] or ""),
             blob_path=row["blob_path"],
             mime_type=str(row["mime_type"] or "text/plain"),
@@ -102,6 +142,9 @@ class ClipboardStore:
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
             use_count=int(row["use_count"] or 0),
+            label=str(row["label"] or "") if "label" in keys else "",
+            char_count=cc,
+            line_count=max(1, lc),
         )
 
     def resolve_blob_path(self, item: ClipboardItem) -> Optional[Path]:
@@ -175,13 +218,16 @@ class ClipboardStore:
 
         item_type = force_type or classify_text(text)
         preview = make_preview(text)
+        char_cnt = len(text)
+        line_cnt = text.count("\n") + 1
         cur = self.conn.execute(
             """
             INSERT INTO items (
                 content_hash, item_type, text_content, preview_text,
                 blob_path, mime_type, size_bytes, image_width, image_height,
-                source_app, pinned, created_at, updated_at, use_count
-            ) VALUES (?, ?, ?, ?, NULL, ?, ?, 0, 0, ?, 0, ?, ?, 0)
+                source_app, pinned, created_at, updated_at, use_count,
+                label, char_count, line_count
+            ) VALUES (?, ?, ?, ?, NULL, ?, ?, 0, 0, ?, 0, ?, ?, 0, '', ?, ?)
             """,
             (
                 content_hash,
@@ -193,6 +239,8 @@ class ClipboardStore:
                 source_app,
                 now,
                 now,
+                char_cnt,
+                line_cnt,
             ),
         )
         item_id = int(cur.lastrowid)
@@ -280,6 +328,7 @@ class ClipboardStore:
         category: str = "all",
         query: str = "",
         limit: Optional[int] = None,
+        lightweight: bool = False,
     ) -> List[ClipboardItem]:
         clauses: List[str] = []
         params: List[object] = []
@@ -298,21 +347,42 @@ class ClipboardStore:
         q = query.strip()
         if q:
             like = f"%{q}%"
-            clauses.append("(text_content LIKE ? OR preview_text LIKE ? OR source_app LIKE ?)")
-            params.extend([like, like, like])
+            clauses.append(
+                "(label LIKE ? OR text_content LIKE ? OR preview_text LIKE ? OR source_app LIKE ?)"
+            )
+            params.extend([like, like, like, like])
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         limit_sql = f"LIMIT {int(limit)}" if limit is not None else ""
+        # In lightweight mode (popup list browsing), omit multi-KB text_content blobs from RAM
+        # while keeping short texts, colors, URLs, files, previews, labels, and char/line counts.
+        cols_sql = (
+            """
+            id, content_hash, item_type,
+            CASE WHEN item_type IN ('color', 'url', 'file') OR size_bytes <= 512 THEN text_content ELSE NULL END AS text_content,
+            preview_text, blob_path, mime_type, size_bytes, image_width, image_height,
+            source_app, pinned, created_at, updated_at, use_count, label, char_count, line_count
+            """
+            if lightweight
+            else "*"
+        )
         # Strictly chronological (Windows 11 style): newest copies always at the top,
         # even above pinned items — older pinned items naturally settle toward the bottom.
         sql = f"""
-            SELECT * FROM items
+            SELECT {cols_sql} FROM items
             {where}
             ORDER BY updated_at DESC, id DESC
             {limit_sql}
         """
         rows = self.conn.execute(sql, params).fetchall()
         return [self._row_to_item(r) for r in rows]
+
+    def set_label(self, item_id: int, label: str) -> Optional[ClipboardItem]:
+        """Assign or clear a short searchable alias/label on an item (great for pinned snippets)."""
+        clean = " ".join((label or "").strip().split())[:36]
+        self.conn.execute("UPDATE items SET label = ? WHERE id = ?", (clean, item_id))
+        self.conn.commit()
+        return self.get_item(item_id)
 
     def get_items_by_ids(self, item_ids: Sequence[int]) -> List[ClipboardItem]:
         if not item_ids:
@@ -432,10 +502,21 @@ class ClipboardStore:
             """
             UPDATE items
             SET text_content = ?, preview_text = ?, content_hash = ?,
-                item_type = ?, size_bytes = ?, updated_at = ?
+                item_type = ?, size_bytes = ?, updated_at = ?,
+                char_count = ?, line_count = ?
             WHERE id = ?
             """,
-            (new_text, preview, new_hash, new_type, len(raw), time.time(), item_id),
+            (
+                new_text,
+                preview,
+                new_hash,
+                new_type,
+                len(raw),
+                time.time(),
+                len(new_text),
+                new_text.count("\n") + 1,
+                item_id,
+            ),
         )
         self.conn.commit()
         return self.get_item(item_id)

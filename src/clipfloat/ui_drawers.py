@@ -64,6 +64,7 @@ class DumpDrawer(QFrame):
     back_requested = pyqtSignal()
     paste_all_requested = pyqtSignal(str, int)
     copy_all_requested = pyqtSignal(str, int)
+    queue_all_requested = pyqtSignal(list)
     export_requested = pyqtSignal(str, str, str)
     prefs_changed = pyqtSignal(str, str, str)
 
@@ -84,6 +85,7 @@ class DumpDrawer(QFrame):
         self._selected_count = 0
         self._current_text = ""
         self._current_count = 0
+        self._current_ordered_texts: List[str] = []
 
         self._scope_btns: dict[str, QPushButton] = {}
         self._order_btns: dict[str, QPushButton] = {}
@@ -218,6 +220,13 @@ class DumpDrawer(QFrame):
         self._copy_btn.clicked.connect(self.trigger_copy_all)
         act_row.addWidget(self._copy_btn, 1)
 
+        self._queue_btn = QPushButton("Queue 1×1")
+        self._queue_btn.setObjectName("SecondaryBtn")
+        self._queue_btn.setToolTip("Load items into FIFO Paste Queue — Win+Alt+V pastes them one field at a time")
+        self._queue_btn.setCursor(Qt.PointingHandCursor)
+        self._queue_btn.clicked.connect(self.trigger_queue_all)
+        act_row.addWidget(self._queue_btn, 1)
+
         self._export_btn = QPushButton("Export")
         self._export_btn.setObjectName("SecondaryBtn")
         self._export_btn.setIcon(svg_icon("download", "#E5E5E5", 13))
@@ -299,6 +308,13 @@ class DumpDrawer(QFrame):
 
         self._current_text = joined
         self._current_count = text_count
+        text_items = [it for it in items if it.item_type != "image" and it.text_content is not None]
+        ordered_items = (
+            sorted(text_items, key=lambda x: (x.updated_at, x.id))
+            if self._order == "oldest_first"
+            else sorted(text_items, key=lambda x: (x.updated_at, x.id), reverse=True)
+        )
+        self._current_ordered_texts = [it.text_content for it in ordered_items if it.text_content is not None]
 
         if text_count == 0:
             self._preview.setPlainText("(No text items in this scope)")
@@ -318,6 +334,7 @@ class DumpDrawer(QFrame):
         has_text = text_count > 0
         self._paste_btn.setEnabled(has_text)
         self._copy_btn.setEnabled(has_text)
+        self._queue_btn.setEnabled(has_text)
         self._export_btn.setEnabled(len(items) > 0)
 
     def trigger_paste_all(self) -> None:
@@ -328,10 +345,15 @@ class DumpDrawer(QFrame):
         if self._current_count > 0:
             self.copy_all_requested.emit(self._current_text, self._current_count)
 
+    def trigger_queue_all(self) -> None:
+        if self._current_ordered_texts:
+            self.queue_all_requested.emit(list(self._current_ordered_texts))
+
     def clear_buffers(self) -> None:
         """Release cached merged dump text & preview widget memory when drawer closes."""
         self._current_text = ""
         self._current_count = 0
+        self._current_ordered_texts = []
         self._preview.clear()
 
 
@@ -628,6 +650,31 @@ class SettingsDrawer(QFrame):
         ss_note.setWordWrap(True)
         pl.addWidget(ss_note)
 
+        self._auto_clear_idle = ToggleSwitch(self.config.auto_clear_unpinned_enabled)
+        self._auto_clear_idle.toggled.connect(self._on_toggle_changed)
+        pl.addLayout(
+            self._toggle_row("Auto-clear unpinned after inactivity", self._auto_clear_idle)
+        )
+
+        idle_row = QHBoxLayout()
+        idle_lbl = QLabel("Inactivity timeout (minutes)")
+        idle_lbl.setObjectName("MetaLabel")
+        idle_row.addWidget(idle_lbl)
+        idle_row.addStretch(1)
+        self._idle_min_spin = QSpinBox()
+        self._idle_min_spin.setRange(1, 480)
+        self._idle_min_spin.setSuffix(" m")
+        self._idle_min_spin.setFixedWidth(78)
+        self._idle_min_spin.valueChanged.connect(self._on_idle_mins_changed)
+        idle_row.addWidget(self._idle_min_spin)
+        pl.addLayout(idle_row)
+
+        self._clear_on_lock = ToggleSwitch(self.config.clear_unpinned_on_lock)
+        self._clear_on_lock.toggled.connect(self._on_toggle_changed)
+        pl.addLayout(
+            self._toggle_row("Clear unpinned when screen locks", self._clear_on_lock)
+        )
+
         hint = QLabel("Ignored apps (comma-separated):")
         hint.setObjectName("MetaLabel")
         hint.setWordWrap(True)
@@ -766,6 +813,12 @@ class SettingsDrawer(QFrame):
         self._persist_x11.setChecked(self.config.enable_x11_persistence, animate=False)
         self._block_browser_pw.setChecked(self.config.block_browser_passwords, animate=False)
         self._anti_screenshot.setChecked(self.config.anti_screenshot, animate=False)
+        self._auto_clear_idle.setChecked(self.config.auto_clear_unpinned_enabled, animate=False)
+        self._idle_min_spin.blockSignals(True)
+        self._idle_min_spin.setValue(self.config.auto_clear_unpinned_minutes)
+        self._idle_min_spin.setEnabled(self.config.auto_clear_unpinned_enabled)
+        self._idle_min_spin.blockSignals(False)
+        self._clear_on_lock.setChecked(self.config.clear_unpinned_on_lock, animate=False)
         self._check_on_boot.setChecked(self.config.auto_check_updates_on_boot, animate=False)
         self._auto_update.setChecked(self.config.auto_update, animate=False)
 
@@ -895,6 +948,11 @@ class SettingsDrawer(QFrame):
         self.config.save()
         self.config_updated.emit()
 
+    def _on_idle_mins_changed(self, val: int) -> None:
+        self.config.auto_clear_unpinned_minutes = int(val)
+        self.config.save()
+        self.config_updated.emit()
+
     def _on_toggle_changed(self, _checked: bool) -> None:
         self.config.protect_pinned = self._protect_pinned.isChecked()
         self.config.auto_paste = self._auto_paste.isChecked()
@@ -903,6 +961,9 @@ class SettingsDrawer(QFrame):
         self.config.enable_x11_persistence = self._persist_x11.isChecked()
         self.config.block_browser_passwords = self._block_browser_pw.isChecked()
         self.config.anti_screenshot = self._anti_screenshot.isChecked()
+        self.config.auto_clear_unpinned_enabled = self._auto_clear_idle.isChecked()
+        self._idle_min_spin.setEnabled(self.config.auto_clear_unpinned_enabled)
+        self.config.clear_unpinned_on_lock = self._clear_on_lock.isChecked()
         self.config.auto_check_updates_on_boot = self._check_on_boot.isChecked()
         self.config.auto_update = self._auto_update.isChecked()
         self.config.save()

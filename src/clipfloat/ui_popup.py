@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -36,7 +37,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from .classifier import format_dump_text
+from .classifier import format_dump_text, transform_text
 from .config import ClipFloatConfig, format_hotkey_label
 from .icons import render_svg_pixmap, svg_icon
 from .media_loader import MediaLoader
@@ -248,8 +249,13 @@ class ClipFloatPopup(QWidget):
     dump_hotkey_apply_requested = pyqtSignal(str)
     history_cleared = pyqtSignal()
     restart_requested = pyqtSignal()
+    queue_items_requested = pyqtSignal(list)
+    queue_clear_requested = pyqtSignal()
+    queue_paste_next_requested = pyqtSignal()
+    privacy_settings_changed = pyqtSignal()
 
     SHADOW_MARGIN = 14
+    CARD_PAGE_SIZE = 30
 
     TAB_CLIPBOARD = 0
     TAB_EMOJI = 1
@@ -296,9 +302,12 @@ class ClipFloatPopup(QWidget):
         self._active_master_tab = self.TAB_CLIPBOARD
         self._active_category = "all"
         self._visible_items: List[ClipboardItem] = []
+        self._rendered_card_count = 0
         self._card_widgets: Dict[int, ClipboardCard] = {}
         self._highlighted_idx = 0
         self._selected_ids: Set[int] = set()
+        self._queue_remaining = 0
+        self._queue_total = 0
 
         self.setWindowTitle("ClipFloat")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -450,6 +459,31 @@ class ClipFloatPopup(QWidget):
             filter_bar.add_widget(btn)
         clip_lay.addWidget(filter_bar)
 
+        # Sequential Paste Queue status bar (hidden until items are queued)
+        self._queue_bar = QFrame()
+        self._queue_bar.setObjectName("SelectionBar")
+        self._queue_bar.setVisible(False)
+        qbl = QHBoxLayout(self._queue_bar)
+        qbl.setContentsMargins(9, 4, 7, 4)
+        qbl.setSpacing(5)
+        self._queue_lbl = QLabel("")
+        self._queue_lbl.setStyleSheet(f"color: {ACCENT}; font-size: 11px; font-weight: 600;")
+        self._queue_lbl.setMinimumWidth(0)
+        qbl.addWidget(self._queue_lbl, 1)
+        q_next = QPushButton("Paste Next")
+        q_next.setObjectName("ChipBtn")
+        q_next.setCursor(Qt.PointingHandCursor)
+        q_next.setFocusPolicy(Qt.NoFocus)
+        q_next.clicked.connect(self.queue_paste_next_requested.emit)
+        qbl.addWidget(q_next)
+        q_clr = QPushButton("Clear")
+        q_clr.setObjectName("ChipBtn")
+        q_clr.setCursor(Qt.PointingHandCursor)
+        q_clr.setFocusPolicy(Qt.NoFocus)
+        q_clr.clicked.connect(self.queue_clear_requested.emit)
+        qbl.addWidget(q_clr)
+        clip_lay.addWidget(self._queue_bar)
+
         # Multi-select batch bar
         self._sel_bar = QFrame()
         self._sel_bar.setObjectName("SelectionBar")
@@ -463,6 +497,7 @@ class ClipFloatPopup(QWidget):
         sbl.addStretch(1)
         for label, cb in (
             ("Dump", lambda: self.open_dump_drawer(force_scope="selected")),
+            ("Queue", self._queue_selected),
             ("Pin", self._pin_selected),
             ("Delete", self._delete_selected),
             ("Clear", self._clear_selection),
@@ -479,6 +514,7 @@ class ClipFloatPopup(QWidget):
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFocusPolicy(Qt.NoFocus)
+        self._scroll.verticalScrollBar().valueChanged.connect(self._on_cards_scroll_changed)
 
         self._cards_host = QWidget()
         self._cards_host.setMinimumWidth(0)
@@ -524,6 +560,7 @@ class ClipFloatPopup(QWidget):
         self._dump_drawer.back_requested.connect(self._show_main_page)
         self._dump_drawer.paste_all_requested.connect(self._on_dump_paste_all)
         self._dump_drawer.copy_all_requested.connect(self._on_dump_copy_all)
+        self._dump_drawer.queue_all_requested.connect(self._on_queue_items)
         self._dump_drawer.export_requested.connect(self._on_dump_export)
         self._dump_drawer.prefs_changed.connect(self._on_dump_prefs_changed)
         self._stack.addWidget(self._dump_drawer)
@@ -616,9 +653,12 @@ class ClipFloatPopup(QWidget):
             f"Dump everything at once  (Ctrl+D here · {dump_hk} anywhere)"
         )
         if self._active_master_tab == self.TAB_CLIPBOARD:
-            self._hint_lbl.setText(f"Enter: Paste · {dump_hk}: Dump All")
+            if self._queue_remaining > 0:
+                self._hint_lbl.setText(f"Enter: Paste · {dump_hk}: Next ({self._queue_remaining})")
+            else:
+                self._hint_lbl.setText(f"Enter: Paste · {dump_hk}: Dump All")
         else:
-            self._hint_lbl.setText("Click to insert · Ctrl+1–5: Tabs")
+            self._hint_lbl.setText("Enter: Insert · Ctrl+1–5: Tabs")
 
     # ── Master Tab Switching ──────────────────────────────────────
 
@@ -832,14 +872,51 @@ class ClipFloatPopup(QWidget):
 
     # ── Clipboard Data Refresh & Rendering ────────────────────────
 
+    def set_queue_state(self, remaining: int, total: int) -> None:
+        self._queue_remaining = max(0, int(remaining))
+        self._queue_total = max(0, int(total))
+        self._queue_bar.setVisible(self._queue_remaining > 0)
+        if self._queue_remaining > 0:
+            hk = format_hotkey_label(self.config.dump_hotkey)
+            self._queue_lbl.setText(f"Queue: {self._queue_remaining} left · {hk} pops next")
+        self._update_hints()
+
+    def _on_queue_items(self, texts: List[str]) -> None:
+        self._show_main_page()
+        self._clear_selection()
+        self.queue_items_requested.emit(texts)
+        if not self.keep_open:
+            self.hide()
+
+    def _queue_selected(self) -> None:
+        if not self._selected_ids:
+            return
+        items = self.store.get_items_by_ids(list(self._selected_ids))
+        text_items = [it for it in items if it.item_type != "image" and it.text_content is not None]
+        ordered = (
+            sorted(text_items, key=lambda x: (x.updated_at, x.id))
+            if self.config.dump_order == "oldest_first"
+            else sorted(text_items, key=lambda x: (x.updated_at, x.id), reverse=True)
+        )
+        texts = [it.text_content for it in ordered if it.text_content]
+        if not texts:
+            self.show_toast("No text items selected to queue")
+            return
+        self._on_queue_items(texts)
+
     def refresh_list(self) -> None:
         query = self._search.text() if self._active_master_tab == self.TAB_CLIPBOARD else ""
-        self._visible_items = self.store.list_items(category=self._active_category, query=query)
+        self._visible_items = self.store.list_items(
+            category=self._active_category, query=query, lightweight=True
+        )
 
-        valid_ids = {it.id for it in self.store.list_items()}
-        self._selected_ids &= valid_ids
+        # Avoid a redundant full-DB query when nothing is multi-selected!
+        if self._selected_ids:
+            valid_ids = {it.id for it in self.store.list_items(lightweight=True)}
+            self._selected_ids &= valid_ids
         self._update_selection_bar()
 
+        self._rendered_card_count = 0
         self._cards_host.setUpdatesEnabled(False)
         try:
             while self._cards_lay.count() > 0:
@@ -862,36 +939,60 @@ class ClipFloatPopup(QWidget):
                 self._highlighted_idx = 0
             else:
                 self._highlighted_idx = max(0, min(self._highlighted_idx, len(self._visible_items) - 1))
-                sel_mode = len(self._selected_ids) > 0
-                show_numbers = not query.strip()
-
-                for idx, item in enumerate(self._visible_items):
-                    quick_num = (idx + 1) if (show_numbers and idx < 9) else None
-                    card = ClipboardCard(
-                        item=item,
-                        blob_path=self.store.resolve_blob_path(item),
-                        quick_index=quick_num,
-                        highlighted=(idx == self._highlighted_idx),
-                        multi_selected=(item.id in self._selected_ids),
-                        selection_mode=sel_mode,
-                    )
-                    card.paste_requested.connect(self._on_card_paste)
-                    card.copy_requested.connect(self._on_card_copy)
-                    card.pin_requested.connect(self._on_card_pin)
-                    card.edit_requested.connect(self._on_card_edit)
-                    card.preview_requested.connect(self._on_card_preview)
-                    card.delete_requested.connect(self._on_card_delete)
-                    card.select_toggled.connect(self._on_card_select_toggled)
-                    card.hover_entered.connect(self._on_card_hovered)
-
-                    self._card_widgets[item.id] = card
-                    self._cards_lay.addWidget(card)
                 self._cards_lay.addStretch(1)
+                self._append_card_batch(max(self.CARD_PAGE_SIZE, self._highlighted_idx + 1))
         finally:
             self._cards_host.setUpdatesEnabled(True)
 
         if self._active_master_tab == self.TAB_CLIPBOARD:
             self._update_footer()
+
+    def _append_card_batch(self, count: int) -> int:
+        start = self._rendered_card_count
+        end = min(len(self._visible_items), start + count)
+        if start >= end:
+            return 0
+        query = self._search.text() if self._active_master_tab == self.TAB_CLIPBOARD else ""
+        sel_mode = len(self._selected_ids) > 0
+        show_numbers = not query.strip()
+
+        self._cards_host.setUpdatesEnabled(False)
+        try:
+            insert_pos = max(0, self._cards_lay.count() - 1)  # before trailing stretch
+            for idx in range(start, end):
+                item = self._visible_items[idx]
+                quick_num = (idx + 1) if (show_numbers and idx < 9) else None
+                card = ClipboardCard(
+                    item=item,
+                    blob_path=self.store.resolve_blob_path(item),
+                    quick_index=quick_num,
+                    highlighted=(idx == self._highlighted_idx),
+                    multi_selected=(item.id in self._selected_ids),
+                    selection_mode=sel_mode,
+                )
+                card.paste_requested.connect(self._on_card_paste)
+                card.copy_requested.connect(self._on_card_copy)
+                card.pin_requested.connect(self._on_card_pin)
+                card.edit_requested.connect(self._on_card_edit)
+                card.label_requested.connect(self._on_card_label)
+                card.transform_paste_requested.connect(self._on_card_transform_paste)
+                card.preview_requested.connect(self._on_card_preview)
+                card.delete_requested.connect(self._on_card_delete)
+                card.select_toggled.connect(self._on_card_select_toggled)
+                card.hover_entered.connect(self._on_card_hovered)
+
+                self._card_widgets[item.id] = card
+                self._cards_lay.insertWidget(insert_pos, card)
+                insert_pos += 1
+            self._rendered_card_count = end
+        finally:
+            self._cards_host.setUpdatesEnabled(True)
+        return end - start
+
+    def _on_cards_scroll_changed(self, value: int) -> None:
+        sb = self._scroll.verticalScrollBar()
+        if sb.maximum() > 0 and value >= sb.maximum() - 160:
+            self._append_card_batch(self.CARD_PAGE_SIZE)
 
     def _update_footer(self) -> None:
         total, unpinned, pinned = self.store.counts()
@@ -955,6 +1056,8 @@ class ClipFloatPopup(QWidget):
             self._card_widgets[old_item.id].set_highlighted(False)
 
         self._highlighted_idx = new_idx
+        if new_idx >= self._rendered_card_count:
+            self._append_card_batch(max(self.CARD_PAGE_SIZE, new_idx - self._rendered_card_count + 5))
         cur_item = self._visible_items[self._highlighted_idx]
         card = self._card_widgets.get(cur_item.id)
         if card:
@@ -1057,6 +1160,44 @@ class ClipFloatPopup(QWidget):
         self._edit_drawer.load_item(item)
         self._stack.setCurrentIndex(self.PAGE_EDIT)
 
+    def _on_card_label(self, item_id: int) -> None:
+        item = self.store.get_item(item_id)
+        if not item:
+            return
+        self._modal_open = True
+        try:
+            text, ok = QInputDialog.getText(
+                self,
+                "Set Alias / Label",
+                "Short searchable label (leave blank to clear):",
+                QLineEdit.Normal,
+                item.label,
+            )
+        finally:
+            self._modal_open = False
+            self.activateWindow()
+        if not ok:
+            return
+        updated = self.store.set_label(item_id, text)
+        self.refresh_list()
+        if updated and updated.label:
+            self.show_toast(f"Labeled: {updated.label}")
+        else:
+            self.show_toast("Label cleared")
+
+    def _on_card_transform_paste(self, item_id: int, mode: str) -> None:
+        item = self.store.get_item(item_id)
+        if not item or item.text_content is None:
+            return
+        transformed, msg = transform_text(item.text_content, mode)
+        if transformed is None:
+            self.show_toast(msg, 2800)
+            return
+        self._show_main_page()
+        if not self.keep_open:
+            self.hide()
+        self.paste_text_requested.emit(transformed, 1)
+
     def _on_card_preview(self, item_id: int) -> None:
         item = self.store.get_item(item_id)
         if not item:
@@ -1155,10 +1296,11 @@ class ClipFloatPopup(QWidget):
         if scope == "selected":
             return self.store.get_items_by_ids(list(self._selected_ids))
         if scope == "pinned":
-            return self.store.list_items(category="pinned")
+            return self.store.list_items(category="pinned", lightweight=False)
         if scope == "filtered":
-            return list(self._visible_items)
-        return self.store.list_items(category="all")
+            q = self._search.text() if self._active_master_tab == self.TAB_CLIPBOARD else ""
+            return self.store.list_items(category=self._active_category, query=q, lightweight=False)
+        return self.store.list_items(category="all", lightweight=False)
 
     def quick_dump_now(self) -> None:
         scope = "selected" if self._selected_ids else self.config.dump_scope
@@ -1241,6 +1383,7 @@ class ClipFloatPopup(QWidget):
         self.refresh_list()
         self._update_hints()
         self._sync_anti_screenshot_guard(on_open=False)
+        self.privacy_settings_changed.emit()
         _, unpinned, pinned = self.store.counts()
         self._settings_drawer.refresh(unpinned, pinned, self.store.image_cache_bytes())
         lim = "∞" if self.config.max_history == 0 else str(self.config.max_history)
@@ -1334,8 +1477,27 @@ class ClipFloatPopup(QWidget):
             self.open_dump_drawer()
             return True
 
-        # List-specific shortcuts apply when on Clipboard tab
+        # Keyboard-first navigation & Enter-to-insert for Emoji / GIF / Kaomoji / Symbols tabs
         if self._active_master_tab != self.TAB_CLIPBOARD:
+            tab_map = {
+                self.TAB_EMOJI: self._emoji_tab,
+                self.TAB_GIF: self._gif_tab,
+                self.TAB_KAOMOJI: self._kaomoji_tab,
+                self.TAB_SYMBOLS: self._symbols_tab,
+            }
+            active_tab = tab_map.get(self._active_master_tab)
+            if active_tab is None:
+                return False
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                return active_tab.activate_current()
+            if key == Qt.Key_Down:
+                return active_tab.move_selection(0, 1)
+            if key == Qt.Key_Up:
+                return active_tab.move_selection(0, -1)
+            if key == Qt.Key_Right and not self._search.text():
+                return active_tab.move_selection(1, 0)
+            if key == Qt.Key_Left and not self._search.text():
+                return active_tab.move_selection(-1, 0)
             return False
 
         if (mods & Qt.ControlModifier) and key == Qt.Key_P:
