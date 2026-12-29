@@ -237,39 +237,46 @@ class DumpDrawer(QFrame):
         self._preview = QPlainTextEdit()
         self._preview.setObjectName("DumpPreview")
         self._preview.setReadOnly(True)
-        self._preview.setMinimumHeight(125)
+        self._preview.setMinimumHeight(96)
         lay.addWidget(self._preview, 1)
 
         self._img_note = QLabel("")
         self._img_note.setObjectName("MetaLabel")
+        self._img_note.setWordWrap(True)
+        self._img_note.setMinimumWidth(0)
         self._img_note.setVisible(False)
         lay.addWidget(self._img_note)
 
-        # Action buttons with crisp SVG icons
-        act_row = QHBoxLayout()
-        act_row.setSpacing(6)
+        # Action buttons — 2 clean rows so all 4 buttons fit comfortably inside 412px width
+        act_row_top = QHBoxLayout()
+        act_row_top.setSpacing(6)
         self._paste_btn = QPushButton("Paste All")
         self._paste_btn.setObjectName("PrimaryBtn")
         self._paste_btn.setIcon(svg_icon("bolt", ACCENT_TEXT, 13))
         self._paste_btn.setIconSize(QSize(13, 13))
         self._paste_btn.setCursor(Qt.PointingHandCursor)
         self._paste_btn.clicked.connect(self.trigger_paste_all)
-        act_row.addWidget(self._paste_btn, 2)
+        act_row_top.addWidget(self._paste_btn, 2)
 
-        self._copy_btn = QPushButton("Copy")
+        self._copy_btn = QPushButton("Copy All")
         self._copy_btn.setObjectName("SecondaryBtn")
         self._copy_btn.setIcon(svg_icon("copy", "#E5E5E5", 13))
         self._copy_btn.setIconSize(QSize(13, 13))
         self._copy_btn.setCursor(Qt.PointingHandCursor)
         self._copy_btn.clicked.connect(self.trigger_copy_all)
-        act_row.addWidget(self._copy_btn, 1)
+        act_row_top.addWidget(self._copy_btn, 1)
+        lay.addLayout(act_row_top)
 
+        act_row_bot = QHBoxLayout()
+        act_row_bot.setSpacing(6)
         self._queue_btn = QPushButton("Queue 1×1")
         self._queue_btn.setObjectName("SecondaryBtn")
+        self._queue_btn.setIcon(svg_icon("dump", "#E5E5E5", 13))
+        self._queue_btn.setIconSize(QSize(13, 13))
         self._queue_btn.setToolTip("Load items into FIFO Paste Queue — Win+Alt+V pastes them one field at a time")
         self._queue_btn.setCursor(Qt.PointingHandCursor)
         self._queue_btn.clicked.connect(self.trigger_queue_all)
-        act_row.addWidget(self._queue_btn, 1)
+        act_row_bot.addWidget(self._queue_btn, 1)
 
         self._export_btn = QPushButton("Export")
         self._export_btn.setObjectName("SecondaryBtn")
@@ -279,8 +286,8 @@ class DumpDrawer(QFrame):
         self._export_btn.clicked.connect(
             lambda: self.export_requested.emit(self._scope, self._separator, self._order)
         )
-        act_row.addWidget(self._export_btn, 1)
-        lay.addLayout(act_row)
+        act_row_bot.addWidget(self._export_btn, 1)
+        lay.addLayout(act_row_bot)
 
     def refresh(self, selected_count: int = 0, force_scope: Optional[str] = None) -> None:
         self._selected_count = selected_count

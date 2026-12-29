@@ -1022,6 +1022,105 @@ class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
             x11.close()
             app.processEvents()
 
+    def test_global_quick_dump_waits_for_hotkey_release_and_dump_drawer_fits_width(self) -> None:
+        """Global dump shortcut must wait for Super+Alt+V release before sending Ctrl+V, and DumpDrawer must not clip."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import time as _time
+        from PyQt5.QtWidgets import QApplication
+        from clipfloat.daemon import ClipFloatDaemon
+        from clipfloat.media_loader import MediaLoader
+        from clipfloat.ui_popup import ClipFloatPopup
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = ClipboardStore(db_path=base / "qd.db", blobs_dir=base / "blobs")
+            cfg = ClipFloatConfig(window_width=412, window_height=570, paste_delay_ms=30, _path=base / "c.json")
+            for i in range(6):
+                store.add_text(f"https://example.com/item/{i+1}", cfg, source_app="zen")
+            store.add_image(_make_valid_png((80, 140, 220, 255)), 64, 48, cfg, source_app="zen")
+
+            # 1. Verify DumpDrawer with image note + all 4 buttons fits cleanly inside 412px panel
+            x11 = X11Bridge()
+            media = MediaLoader()
+            popup = ClipFloatPopup(store, cfg, x11, media)
+            popup.show()
+            popup.open_dump_drawer()
+            for _ in range(3):
+                app.processEvents()
+            self.assertLessEqual(
+                popup._dump_drawer.minimumSizeHint().width(),
+                386,
+                f"DumpDrawer overflows 412px panel: minWidth={popup._dump_drawer.minimumSizeHint().width()}",
+            )
+            self.assertTrue(popup._dump_drawer._img_note.wordWrap())
+            popup.close()
+            media.shutdown()
+            x11.close()
+
+            # 2. Verify _schedule_auto_paste waits while Win+Alt+V keys are held, then fires once released
+            class _FakeX11:
+                def __init__(self) -> None:
+                    self.keys_held = True
+                    self.pasted_calls: list[bool] = []
+
+                def can_auto_paste(self) -> bool:
+                    return True
+
+                def any_trigger_keys_pressed(self) -> bool:
+                    return self.keys_held
+
+                def get_active_window(self) -> int:
+                    return 999
+
+                def activate_window(self, win: int) -> bool:
+                    return True
+
+                def send_paste_shortcut(self, is_terminal: bool = False) -> bool:
+                    self.pasted_calls.append(is_terminal)
+                    return True
+
+            from types import SimpleNamespace
+
+            fake_daemon = SimpleNamespace(
+                x11=_FakeX11(),
+                _paste_seq=0,
+                _prev_win=999,
+            )
+            done_flag = []
+
+            ClipFloatDaemon._schedule_auto_paste(
+                fake_daemon,
+                is_term=False,
+                min_delay_ms=25,
+                restore_focus=False,
+                on_done=lambda: done_flag.append(True),
+                max_wait_ms=800,
+            )
+
+            # While keys are held for ~120ms, paste must NOT fire prematurely!
+            t0 = _time.monotonic()
+            while _time.monotonic() - t0 < 0.12:
+                app.processEvents()
+                _time.sleep(0.01)
+            self.assertEqual(
+                fake_daemon.x11.pasted_calls,
+                [],
+                "Auto-paste fired while Super+Alt+V keys were still physically held!",
+            )
+
+            # Release keys -> must fire cleanly after settle!
+            fake_daemon.x11.keys_held = False
+            t1 = _time.monotonic()
+            while _time.monotonic() - t1 < 0.25 and not done_flag:
+                app.processEvents()
+                _time.sleep(0.01)
+            self.assertEqual(fake_daemon.x11.pasted_calls, [False])
+            self.assertEqual(done_flag, [True])
+
+            store.close()
+            app.processEvents()
+
 
 class TestCTriggerIPC(unittest.TestCase):
     def test_c_trigger_status_and_quick_dump(self) -> None:

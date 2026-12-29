@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from PyQt5.QtCore import (
     QBuffer,
@@ -210,6 +210,7 @@ class ClipFloatDaemon(QObject):
         self._prev_win = 0
         self._prev_class = ""
         self._last_activity_at = time.monotonic()
+        self._paste_seq = 0
 
         # Sequential FIFO Paste Queue
         self._paste_queue: List[str] = []
@@ -519,13 +520,55 @@ class ClipFloatDaemon(QObject):
 
     def _remember_active_window(self) -> None:
         win = self.x11.get_active_window()
-        try:
-            my_win = int(self.popup.winId())
-        except Exception:
-            my_win = 0
-        if win and win != my_win:
+        ignored_wins = set()
+        for w in (self.popup, getattr(self, "_toast", None)):
+            if w is not None:
+                try:
+                    ignored_wins.add(int(w.winId()))
+                except Exception:
+                    pass
+        if win and win not in ignored_wins:
             self._prev_win = win
             self._prev_class = self.x11.get_window_wm_class(win)
+
+    def _schedule_auto_paste(
+        self,
+        is_term: bool,
+        min_delay_ms: int = 90,
+        restore_focus: bool = True,
+        on_done: Optional[Callable[[], None]] = None,
+        max_wait_ms: int = 900,
+    ) -> None:
+        """Wait for global hotkey keys (Super/Alt/Ctrl/Shift/V/D) to release, then fire Ctrl+V."""
+        self._paste_seq += 1
+        seq = self._paste_seq
+        deadline = time.monotonic() + max(0.25, max_wait_ms / 1000.0)
+        waited_for_keys = [False]
+
+        def _fire_now() -> None:
+            if seq != self._paste_seq:
+                return
+            if self._prev_win and (restore_focus or self.x11.get_active_window() != self._prev_win):
+                self.x11.activate_window(self._prev_win)
+            self.x11.send_paste_shortcut(is_terminal=is_term)
+            if on_done is not None:
+                on_done()
+
+        def _poll() -> None:
+            if seq != self._paste_seq:
+                return
+            if self.x11.any_trigger_keys_pressed() and time.monotonic() < deadline:
+                waited_for_keys[0] = True
+                QTimer.singleShot(25, _poll)
+                return
+            # Give GNOME/Mutter ~35ms to release its global hotkey passive grab once keys lift
+            settle = 35 if waited_for_keys[0] else 0
+            if settle > 0:
+                QTimer.singleShot(settle, _fire_now)
+            else:
+                _fire_now()
+
+        QTimer.singleShot(max(20, int(min_delay_ms)), _poll)
 
     def toggle_popup(self) -> None:
         if self.popup.isVisible():
@@ -562,7 +605,8 @@ class ClipFloatDaemon(QObject):
 
     def pop_and_paste_next(self) -> None:
         """Pop the next queued item and auto-paste it into the active window."""
-        if self.popup.isVisible():
+        was_visible = self.popup.isVisible()
+        if was_visible:
             self.popup.dismiss()
         else:
             self._remember_active_window()
@@ -582,19 +626,20 @@ class ClipFloatDaemon(QObject):
 
         self._push_raw_text_to_clipboard(next_text)
         is_term = is_matching_app(self._prev_class, self.config.terminal_apps)
-        if self._prev_win:
+        if was_visible and self._prev_win:
             self.x11.activate_window(self._prev_win)
-        delay = max(110, self.config.paste_delay_ms)
         if self.x11.can_auto_paste():
-            QTimer.singleShot(
-                delay, lambda term=is_term: self.x11.send_paste_shortcut(is_terminal=term)
-            )
             msg = (
                 f"Pasted {done_num}/{total} · Queue done"
                 if remaining == 0
                 else f"Pasted {done_num}/{total} · {remaining} left"
             )
-            self._toast.show_message(msg, self.x11, ok=True, duration_ms=1300)
+            self._schedule_auto_paste(
+                is_term=is_term,
+                min_delay_ms=max(90, self.config.paste_delay_ms),
+                restore_focus=was_visible,
+                on_done=lambda m=msg: self._toast.show_message(m, self.x11, ok=True, duration_ms=1300),
+            )
         else:
             self._toast.show_message(
                 f"Copied {done_num}/{total} — press Ctrl+V", self.x11, ok=True, duration_ms=1300
@@ -606,7 +651,8 @@ class ClipFloatDaemon(QObject):
             self.pop_and_paste_next()
             return
 
-        if self.popup.isVisible():
+        was_visible = self.popup.isVisible()
+        if was_visible:
             self.popup.dismiss()
         else:
             self._remember_active_window()
@@ -626,15 +672,15 @@ class ClipFloatDaemon(QObject):
 
         self._push_raw_text_to_clipboard(joined)
         is_term = is_matching_app(self._prev_class, self.config.terminal_apps)
-        if self._prev_win:
+        if was_visible and self._prev_win:
             self.x11.activate_window(self._prev_win)
-        delay = max(120, self.config.paste_delay_ms)
         if self.x11.can_auto_paste():
-            QTimer.singleShot(
-                delay, lambda term=is_term: self.x11.send_paste_shortcut(is_terminal=term)
-            )
-            self._toast.show_message(
-                f"Dumped {count} item{'s' if count != 1 else ''}", self.x11, ok=True
+            msg = f"Dumped {count} item{'s' if count != 1 else ''}"
+            self._schedule_auto_paste(
+                is_term=is_term,
+                min_delay_ms=max(90, self.config.paste_delay_ms),
+                restore_focus=was_visible,
+                on_done=lambda m=msg: self._toast.show_message(m, self.x11, ok=True),
             )
         else:
             self._toast.show_message(
@@ -866,9 +912,10 @@ class ClipFloatDaemon(QObject):
         if self._prev_win:
             self.x11.activate_window(self._prev_win)
         is_term = is_matching_app(self._prev_class, self.config.terminal_apps)
-        QTimer.singleShot(
-            self.config.paste_delay_ms,
-            lambda term=is_term: self.x11.send_paste_shortcut(is_terminal=term),
+        self._schedule_auto_paste(
+            is_term=is_term,
+            min_delay_ms=self.config.paste_delay_ms,
+            restore_focus=True,
         )
 
     def _on_paste_item(self, item_id: int) -> None:

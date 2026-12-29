@@ -48,11 +48,15 @@ XK_Shift_L = 0xFFE1
 XK_Shift_R = 0xFFE2
 XK_Control_L = 0xFFE3
 XK_Control_R = 0xFFE4
+XK_Meta_L = 0xFFE7
+XK_Meta_R = 0xFFE8
 XK_Alt_L = 0xFFE9
 XK_Alt_R = 0xFFEA
 XK_Super_L = 0xFFEB
 XK_Super_R = 0xFFEC
+XK_ISO_Level3_Shift = 0xFE03
 XK_Print = 0xFF61
+XK_d = 0x0064
 XK_v = 0x0076
 
 SCREENSHOT_PROCESS_NAMES = frozenset(
@@ -84,10 +88,18 @@ _MODIFIER_KEYSYMS = (
     XK_Super_R,
     XK_Alt_L,
     XK_Alt_R,
+    XK_ISO_Level3_Shift,
+    XK_Meta_L,
+    XK_Meta_R,
     XK_Control_L,
     XK_Control_R,
     XK_Shift_L,
     XK_Shift_R,
+)
+
+_TRIGGER_LETTER_KEYSYMS = (
+    XK_v,
+    XK_d,
 )
 
 
@@ -553,20 +565,49 @@ class X11Bridge:
         self._x11.XFlush(self._dpy)
         return True
 
-    def _release_held_modifiers(self) -> None:
-        if not self.available:
-            return
+    def any_trigger_keys_pressed(
+        self, extra_keysyms: Iterable[int] = _TRIGGER_LETTER_KEYSYMS
+    ) -> bool:
+        """Return True if any modifier or hotkey letter (e.g. Super/Alt/Ctrl/Shift/V/D) is held."""
+        if not self.available or self.is_wayland:
+            return False
         keymap = (c_char * 32)()
         self._x11.XQueryKeymap(self._dpy, keymap)
         raw = bytes(keymap)
-        for keysym in _MODIFIER_KEYSYMS:
+        for keysym in (*_MODIFIER_KEYSYMS, *extra_keysyms):
             kc = int(self._x11.XKeysymToKeycode(self._dpy, keysym))
             if kc > 0:
                 byte_idx = kc // 8
-                bit_mask = 1 << (kc % 8)
-                if byte_idx < 32 and (raw[byte_idx] & bit_mask):
-                    self._xtst.XTestFakeKeyEvent(self._dpy, kc, 0, 0)
-        self._x11.XFlush(self._dpy)
+                if byte_idx < 32 and (raw[byte_idx] & (1 << (kc % 8))):
+                    return True
+        return False
+
+    def _release_held_modifiers(self, extra_keycodes: Iterable[int] = ()) -> bool:
+        """Release any currently-held modifiers (and target keycodes like V) before synthetic Ctrl+V."""
+        if not self.available:
+            return False
+        keymap = (c_char * 32)()
+        self._x11.XQueryKeymap(self._dpy, keymap)
+        raw = bytes(keymap)
+        keycodes: list[int] = []
+        for keysym in _MODIFIER_KEYSYMS:
+            kc = int(self._x11.XKeysymToKeycode(self._dpy, keysym))
+            if kc > 0 and kc not in keycodes:
+                keycodes.append(kc)
+        for kc in extra_keycodes:
+            if kc > 0 and kc not in keycodes:
+                keycodes.append(int(kc))
+
+        released = False
+        for kc in keycodes:
+            byte_idx = kc // 8
+            bit_mask = 1 << (kc % 8)
+            if byte_idx < 32 and (raw[byte_idx] & bit_mask):
+                self._xtst.XTestFakeKeyEvent(self._dpy, kc, 0, 0)
+                released = True
+        if released:
+            self._x11.XSync(self._dpy, 0)
+        return released
 
     def _send_wayland_paste(self, is_terminal: bool = False) -> bool:
         try:
@@ -606,19 +647,20 @@ class X11Bridge:
         if not ctrl_kc or not v_kc:
             return False
 
-        self._release_held_modifiers()
-        time.sleep(0.01)
+        # Release any stuck modifier OR V key (X11 ignores KeyPress on an already-down keycode!)
+        released = self._release_held_modifiers(extra_keycodes=(v_kc,))
+        time.sleep(0.025 if released else 0.01)
 
         self._xtst.XTestFakeKeyEvent(self._dpy, ctrl_kc, 1, 0)
         if is_terminal and shift_kc:
             self._xtst.XTestFakeKeyEvent(self._dpy, shift_kc, 1, 0)
         self._xtst.XTestFakeKeyEvent(self._dpy, v_kc, 1, 0)
-        self._x11.XFlush(self._dpy)
-        time.sleep(0.015)
+        self._x11.XSync(self._dpy, 0)
+        time.sleep(0.025)
 
         self._xtst.XTestFakeKeyEvent(self._dpy, v_kc, 0, 0)
         if is_terminal and shift_kc:
             self._xtst.XTestFakeKeyEvent(self._dpy, shift_kc, 0, 0)
         self._xtst.XTestFakeKeyEvent(self._dpy, ctrl_kc, 0, 0)
-        self._x11.XFlush(self._dpy)
+        self._x11.XSync(self._dpy, 0)
         return True
