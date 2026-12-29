@@ -210,6 +210,18 @@ class ClipFloatConfig:
         self.recent_gifs = []
         self.save()
 
+    def clear_recent_emojis(self) -> None:
+        self.recent_emojis = []
+        self.save()
+
+    def clear_recent_kaomojis(self) -> None:
+        self.recent_kaomojis = []
+        self.save()
+
+    def clear_recent_symbols(self) -> None:
+        self.recent_symbols = []
+        self.save()
+
     def save(self, path: Path | None = None) -> None:
         self.sanitize()
         cfg_path = path or self._path or get_config_path()

@@ -54,7 +54,12 @@ from .media_loader import MediaLoader
 from .storage import ClipboardItem, ClipboardStore
 from .styles import ACCENT, SUCCESS, load_bundled_fonts
 from .ui_popup import ClipFloatPopup
-from .updater import UpdateCheckResult, apply_https_update, check_for_updates
+from .updater import (
+    UpdateCheckResult,
+    apply_https_update,
+    check_for_updates,
+    last_update_applied_age_seconds,
+)
 from .x11_bridge import X11Bridge, compute_popup_position, is_matching_app
 
 
@@ -243,6 +248,7 @@ class ClipFloatDaemon(QObject):
         self.popup.queue_clear_requested.connect(self.clear_paste_queue)
         self.popup.queue_paste_next_requested.connect(self.pop_and_paste_next)
         self.popup.privacy_settings_changed.connect(self._sync_lock_watcher)
+        self.popup.auto_update_enabled.connect(self._on_auto_update_enabled)
 
         # Debounced clipboard capture
         self._clip_timer = QTimer(self)
@@ -287,9 +293,27 @@ class ClipFloatDaemon(QObject):
         # Seed current clipboard on startup
         QTimer.singleShot(300, self._capture_clipboard)
 
-        # Automatic update check after every reboot (waits for network to settle)
-        if self._is_new_boot and self.config.auto_check_updates_on_boot:
-            QTimer.singleShot(18000, lambda: self._schedule_boot_update_check(attempt=1))
+        # Automatic update check on EVERY fresh session/login & reboot (not just kernel reboot!),
+        # skipped only within 45s of just finishing an update restart to prevent loops.
+        self._auto_upd_in_flight = False
+        if (self.config.auto_check_updates_on_boot or self.config.auto_update) and (
+            last_update_applied_age_seconds() > 45.0
+        ):
+            QTimer.singleShot(5000, lambda: self._schedule_boot_update_check(attempt=1))
+
+        # Periodic 4-hour background update check for long-running sessions
+        self._periodic_upd_timer = QTimer(self)
+        self._periodic_upd_timer.setInterval(4 * 3600 * 1000)
+        self._periodic_upd_timer.timeout.connect(self._on_periodic_update_tick)
+        self._periodic_upd_timer.start()
+
+    def _on_periodic_update_tick(self) -> None:
+        if self.config.auto_check_updates_on_boot or self.config.auto_update:
+            self._schedule_boot_update_check(attempt=1)
+
+    def _on_auto_update_enabled(self) -> None:
+        """Immediately check and auto-install when the user enables Auto-Update in Settings."""
+        self._schedule_boot_update_check(attempt=1)
 
     def _handle_boot_policy(self) -> None:
         cur_boot = get_boot_id()
@@ -306,20 +330,25 @@ class ClipFloatDaemon(QObject):
 
     def _schedule_boot_update_check(self, attempt: int = 1) -> None:
         def _worker() -> None:
-            res = check_for_updates(timeout=8.0)
+            res = check_for_updates(timeout=10.0)
             self._boot_update_checked.emit(res, attempt)
 
         threading.Thread(target=_worker, daemon=True, name="clipfloat-boot-update").start()
 
     def _on_boot_update_checked(self, res: UpdateCheckResult, attempt: int) -> None:
         if not res.ok:
+            print(f"[clipfloat] update check (attempt {attempt}) failed: {res.error}", file=sys.stderr)
             if attempt == 1:
-                QTimer.singleShot(45000, lambda: self._schedule_boot_update_check(attempt=2))
+                QTimer.singleShot(20000, lambda: self._schedule_boot_update_check(attempt=2))
+            elif attempt == 2:
+                QTimer.singleShot(60000, lambda: self._schedule_boot_update_check(attempt=3))
             return
 
         self.popup.set_update_available(res)
-        if res.update_available and self.config.auto_update:
+        if res.update_available and self.config.auto_update and not self._auto_upd_in_flight:
+            self._auto_upd_in_flight = True
             sha = res.remote_commit
+            print(f"[clipfloat] auto-updating to {sha[:7]}...", file=sys.stderr)
 
             def _apply_worker() -> None:
                 ok, msg = apply_https_update(remote_commit=sha)
@@ -328,6 +357,8 @@ class ClipFloatDaemon(QObject):
             threading.Thread(target=_apply_worker, daemon=True, name="clipfloat-auto-upd").start()
 
     def _on_auto_update_finished(self, ok: bool, msg: str) -> None:
+        self._auto_upd_in_flight = False
+        print(f"[clipfloat] auto-update finished (ok={ok}): {msg}", file=sys.stderr)
         if ok:
             self._toast.show_message(f"{msg} — restarting", self.x11, ok=True, duration_ms=1800)
             QTimer.singleShot(300, self.restart_in_place)

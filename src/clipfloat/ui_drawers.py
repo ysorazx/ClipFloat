@@ -7,9 +7,10 @@ import threading
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QUrl, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
+    QDesktopServices,
     QPainter,
     QPainterPath,
     QPen,
@@ -33,6 +34,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from . import __repo__, __version__
 from .classifier import format_dump_text, format_size
 from .config import (
     ClipFloatConfig,
@@ -482,6 +484,7 @@ class SettingsDrawer(QFrame):
     clear_all_requested = pyqtSignal()
     restart_after_update_requested = pyqtSignal()
     update_badge_changed = pyqtSignal(bool)
+    auto_update_enabled = pyqtSignal()
     _update_check_done = pyqtSignal(object)
     _update_apply_done = pyqtSignal(bool, str)
 
@@ -842,7 +845,7 @@ class SettingsDrawer(QFrame):
 
         self._check_on_boot = ToggleSwitch(self.config.auto_check_updates_on_boot)
         self._check_on_boot.toggled.connect(self._on_toggle_changed)
-        updl.addLayout(self._toggle_row("Check for updates after every reboot", self._check_on_boot))
+        updl.addLayout(self._toggle_row("Check for updates on login & reboot", self._check_on_boot))
 
         self._auto_update = ToggleSwitch(self.config.auto_update)
         self._auto_update.toggled.connect(self._on_toggle_changed)
@@ -887,6 +890,42 @@ class SettingsDrawer(QFrame):
         updl.addLayout(danger_row)
 
         lay.addWidget(sec_upd)
+
+        # ── 9. About & GitHub Link (matches ClipFloat Graphite style) ─
+        sec_about = self._make_section("ABOUT")
+        abl = sec_about.layout()
+
+        about_hdr = QHBoxLayout()
+        about_hdr.setSpacing(8)
+        about_name = QLabel(f"ClipFloat v{__version__}")
+        about_name.setStyleSheet("color: #F4F4F6; font-size: 12px; font-weight: 700;")
+        about_hdr.addWidget(about_name)
+        about_hdr.addStretch(1)
+        about_lic = QLabel("MIT License · User-space Linux")
+        about_lic.setStyleSheet("color: #B6B8C0; font-size: 11px;")
+        about_hdr.addWidget(about_lic)
+        abl.addLayout(about_hdr)
+
+        about_desc = QLabel(
+            "Floating Liquid-Graphite clipboard & expression panel — zero sudo, privacy-first."
+        )
+        about_desc.setStyleSheet("color: #B6B8C0; font-size: 10px;")
+        about_desc.setWordWrap(True)
+        abl.addWidget(about_desc)
+
+        gh_btn = QPushButton(f"  GitHub  ·  {__repo__}  ↗")
+        gh_btn.setObjectName("SecondaryBtn")
+        gh_btn.setIcon(svg_icon("github", "#F4F4F6", 15))
+        gh_btn.setIconSize(QSize(15, 15))
+        gh_btn.setFixedHeight(32)
+        gh_btn.setStyleSheet("padding: 4px 12px; border-radius: 8px; font-size: 11px;")
+        gh_btn.setCursor(Qt.PointingHandCursor)
+        gh_btn.setToolTip(f"Open https://github.com/{__repo__}")
+        gh_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{__repo__}"))
+        )
+        abl.addWidget(gh_btn)
+        lay.addWidget(sec_about)
 
         lay.addStretch(1)
         scroll.setWidget(container)
@@ -1108,10 +1147,13 @@ class SettingsDrawer(QFrame):
         self.config.auto_clear_unpinned_enabled = self._auto_clear_idle.isChecked()
         self._idle_min_spin.setEnabled(self.config.auto_clear_unpinned_enabled)
         self.config.clear_unpinned_on_lock = self._clear_on_lock.isChecked()
+        prev_auto_update = self.config.auto_update
         self.config.auto_check_updates_on_boot = self._check_on_boot.isChecked()
         self.config.auto_update = self._auto_update.isChecked()
         self.config.save()
         self.config_updated.emit()
+        if self.config.auto_update and not prev_auto_update:
+            self.auto_update_enabled.emit()
 
     def _on_opacity_changed(self, pct: int) -> None:
         self._opacity_val_lbl.setText(f"{pct}%")

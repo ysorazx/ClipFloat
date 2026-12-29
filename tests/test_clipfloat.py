@@ -1131,6 +1131,87 @@ class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
             store.close()
             app.processEvents()
 
+    def test_v31_keep_on_top_atom_updater_recent_clear_and_alignment(self) -> None:
+        """Verify Keep-on-Top stays visible, Atom updater fallback parses, Recent Clear & About work."""
+        from PyQt5.QtCore import QEvent
+        from PyQt5.QtWidgets import QApplication
+        from clipfloat.media_loader import MediaLoader
+        from clipfloat.styles import APP_QSS
+        from clipfloat.ui_popup import ClipFloatPopup
+        from clipfloat.updater import _parse_commits_atom
+
+        # 1. SearchBox focus has pure white/silver rim (no blue border-bottom)
+        sb_focus = APP_QSS.split('QFrame#SearchBox[focused="true"]')[1].split("}")[0]
+        self.assertNotIn("border-bottom", sb_focus)
+        self.assertNotIn("106, 204, 251", sb_focus)
+
+        # 2. Zero-rate-limit GitHub Atom feed parser works without API rate limit
+        sample_atom = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>tag:github.com,2008:Grit::Commit/0123456789abcdef0123456789abcdef01234567</id>
+            <title>v3.1.0: Graphite perfection</title>
+            <updated>2026-12-29T19:45:00Z</updated>
+          </entry>
+        </feed>"""
+        sha, title, dt = _parse_commits_atom(sample_atom)
+        self.assertEqual(sha, "0123456789abcdef0123456789abcdef01234567")
+        self.assertEqual(title, "v3.1.0: Graphite perfection")
+        self.assertEqual(dt, "2026-12-29")
+
+        # 3. Keep-on-Top must NEVER dismiss or cover clipboard on leave / focus loss, even with anti_screenshot=True
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = ClipboardStore(db_path=base / "k.db", blobs_dir=base / "b")
+            cfg = ClipFloatConfig(
+                anti_screenshot=True,
+                recent_emojis=["😀", "🔥"],
+                recent_gifs=[{"id": "1", "title": "Cat", "preview_url": "https://x/a.gif", "full_url": "https://x/a.gif", "tags": "cat"}],
+                _path=base / "c.json",
+            )
+            store.add_text("Plain text card", cfg, source_app="notes")
+            store.add_text("https://github.com/ysorazx/ClipFloat", cfg, source_app="zen")
+            popup = ClipFloatPopup(store, cfg, X11Bridge(), MediaLoader())
+            popup.show()
+            popup.refresh_list()
+            popup._shown_at = 0.0  # past grace period
+            popup._toggle_keep_open()
+            self.assertTrue(popup.keep_open)
+
+            # Simulate mouse leaving popup + clicking another window
+            popup.leaveEvent(QEvent(QEvent.Leave))
+            popup.changeEvent(QEvent(QEvent.ActivationChange))
+            app.processEvents()
+            self.assertTrue(popup.isVisible(), "Keep-on-Top popup must stay visible on outside click")
+            self.assertFalse(popup._privacy_curtain.isVisible(), "Keep-on-Top must not mask content just on leave")
+
+            # Verify identical left alignment on highlighted vs idle cards (19px left margin)
+            cards = list(popup._card_widgets.values())
+            self.assertEqual(len(cards), 2)
+            self.assertEqual(cards[0]._root_lay.contentsMargins().left(), 19)
+            self.assertEqual(cards[1]._root_lay.contentsMargins().left(), 19)
+
+            # Verify Recent Clear buttons in Emoji & GIF History
+            popup.switch_master_tab(popup.TAB_EMOJI)
+            popup._emoji_tab._set_category("Recent")
+            app.processEvents()
+            self.assertTrue(popup._emoji_tab._clear_recent_btn.isVisible())
+            popup._emoji_tab._clear_recent_btn.click()
+            self.assertEqual(cfg.recent_emojis, [])
+            self.assertFalse(popup._emoji_tab._clear_recent_btn.isVisible())
+
+            popup.switch_master_tab(popup.TAB_GIF)
+            popup._gif_tab._set_mode("history")
+            app.processEvents()
+            self.assertTrue(popup._gif_tab._clear_hist_btn.isVisible())
+            popup._gif_tab._clear_hist_btn.click()
+            self.assertEqual(cfg.recent_gifs, [])
+
+            popup.close()
+            store.close()
+            app.processEvents()
+
 
 class TestCTriggerIPC(unittest.TestCase):
     def test_c_trigger_status_and_quick_dump(self) -> None:

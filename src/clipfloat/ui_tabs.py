@@ -100,7 +100,7 @@ class HorizontalPillBar(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(28)
+        self.setFixedHeight(24)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         outer = QHBoxLayout(self)
@@ -124,7 +124,7 @@ class HorizontalPillBar(QWidget):
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
-        self._scroll.setFixedHeight(28)
+        self._scroll.setFixedHeight(24)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFrameShape(QFrame.NoFrame)
@@ -134,8 +134,8 @@ class HorizontalPillBar(QWidget):
 
         self._inner = QWidget()
         self._lay = QHBoxLayout(self._inner)
-        self._lay.setContentsMargins(0, 2, 0, 2)
-        self._lay.setSpacing(4)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(5)
         self._lay.addStretch(1)
         self._scroll.setWidget(self._inner)
         outer.addWidget(self._scroll, 1)
@@ -191,6 +191,7 @@ class EmojiTab(QWidget):
 
     insert_requested = pyqtSignal(str)
     hover_hint = pyqtSignal(str)
+    toast_requested = pyqtSignal(str)
 
     COLS = 8
     PAGE_SIZE = 96  # 12 rows per batch — instant open, zero truncation!
@@ -226,10 +227,14 @@ class EmojiTab(QWidget):
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(7)
+        lay.setSpacing(10)
+
+        bar_row = QHBoxLayout()
+        bar_row.setContentsMargins(0, 0, 0, 0)
+        bar_row.setSpacing(6)
 
         self._cat_bar = HorizontalPillBar()
-        self._cat_bar._lay.setSpacing(3)
+        self._cat_bar._lay.setSpacing(4)
         self._cat_btns: Dict[str, QPushButton] = {}
         short_labels = {
             "Smileys": "Faces",
@@ -243,7 +248,19 @@ class EmojiTab(QWidget):
             btn.clicked.connect(lambda _c, c=cat: self._set_category(c))
             self._cat_btns[cat] = btn
             self._cat_bar.add_widget(btn)
-        lay.addWidget(self._cat_bar)
+        bar_row.addWidget(self._cat_bar, 1)
+
+        self._clear_recent_btn = QPushButton("Clear")
+        self._clear_recent_btn.setObjectName("ChipBtn")
+        self._clear_recent_btn.setFixedHeight(22)
+        self._clear_recent_btn.setStyleSheet("padding: 1px 8px; border-radius: 7px; font-size: 11px;")
+        self._clear_recent_btn.setCursor(Qt.PointingHandCursor)
+        self._clear_recent_btn.setFocusPolicy(Qt.NoFocus)
+        self._clear_recent_btn.setToolTip("Clear recent emojis")
+        self._clear_recent_btn.clicked.connect(self._on_clear_recent)
+        self._clear_recent_btn.setVisible(False)
+        bar_row.addWidget(self._clear_recent_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(bar_row)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -259,6 +276,15 @@ class EmojiTab(QWidget):
             btn.setProperty("active", "true" if cat == self._category else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        self._clear_recent_btn.setVisible(
+            self._category == "Recent" and bool(self.config.recent_emojis)
+        )
+
+    def _on_clear_recent(self) -> None:
+        self.config.clear_recent_emojis()
+        self._sync_cats()
+        self.refresh(self._query)
+        self.toast_requested.emit("Cleared recent emojis")
 
     def _set_category(self, cat: str) -> None:
         self._category = cat
@@ -274,6 +300,7 @@ class EmojiTab(QWidget):
     def refresh(self, query: Optional[str] = None) -> None:
         if query is not None:
             self._query = query
+        self._sync_cats()
         q = self._query.strip().lower()
 
         if q:
@@ -307,9 +334,9 @@ class EmojiTab(QWidget):
 
         host = QWidget()
         grid = QGridLayout(host)
-        grid.setContentsMargins(0, 4, 4, 8)
+        grid.setContentsMargins(0, 2, 4, 6)
         grid.setHorizontalSpacing(5)
-        grid.setVerticalSpacing(6)
+        grid.setVerticalSpacing(5)
         grid.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
         self._grid_host = host
         self._grid = grid
@@ -344,7 +371,7 @@ class EmojiTab(QWidget):
                 emoji, kw = self._pending_items[idx]
                 btn = _HoverTileButton(hint=kw)
                 btn.setObjectName("EmojiTile")
-                btn.setFixedSize(42, 43)
+                btn.setFixedSize(42, 44)
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.setFocusPolicy(Qt.NoFocus)
                 nice_name = kw.split()[0].capitalize() if kw else "Emoji"
@@ -364,7 +391,7 @@ class EmojiTab(QWidget):
 
             self._rendered_count = end
             rows = (self._rendered_count + self.COLS - 1) // self.COLS
-            self._grid_host.setMinimumHeight(rows * (43 + 6) + 12)
+            self._grid_host.setMinimumHeight(rows * (44 + 5) + 10)
         finally:
             self._grid_host.setUpdatesEnabled(True)
         if start == 0 and self._tile_list:
@@ -457,7 +484,7 @@ class _ModernGifTile(QWidget):
 
         self.setCursor(Qt.PointingHandCursor)
         self.setMouseTracking(True)
-        self.setFixedHeight(119)
+        self.setFixedHeight(114)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setToolTip(entry.title)
 
@@ -674,14 +701,15 @@ class GifTab(QWidget):
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(7)
+        lay.setSpacing(10)
 
         top = QHBoxLayout()
-        top.setContentsMargins(0, 2, 0, 2)
-        top.setSpacing(4)
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
 
         self._browse_btn = QPushButton("Discover")
         self._browse_btn.setObjectName("FilterPill")
+        self._browse_btn.setStyleSheet("padding: 2px 9px;")
         self._browse_btn.setCursor(Qt.PointingHandCursor)
         self._browse_btn.setFocusPolicy(Qt.NoFocus)
         self._browse_btn.clicked.connect(lambda: self._set_mode("browse"))
@@ -689,6 +717,7 @@ class GifTab(QWidget):
 
         self._hist_btn = QPushButton("History")
         self._hist_btn.setObjectName("FilterPill")
+        self._hist_btn.setStyleSheet("padding: 2px 9px;")
         self._hist_btn.setCursor(Qt.PointingHandCursor)
         self._hist_btn.setFocusPolicy(Qt.NoFocus)
         self._hist_btn.clicked.connect(lambda: self._set_mode("history"))
@@ -696,6 +725,7 @@ class GifTab(QWidget):
 
         self._fav_btn = QPushButton("Favorites")
         self._fav_btn.setObjectName("FilterPill")
+        self._fav_btn.setStyleSheet("padding: 2px 9px;")
         self._fav_btn.setCursor(Qt.PointingHandCursor)
         self._fav_btn.setFocusPolicy(Qt.NoFocus)
         self._fav_btn.clicked.connect(lambda: self._set_mode("favorites"))
@@ -705,6 +735,8 @@ class GifTab(QWidget):
 
         self._clear_hist_btn = QPushButton("Clear")
         self._clear_hist_btn.setObjectName("ChipBtn")
+        self._clear_hist_btn.setFixedHeight(23)
+        self._clear_hist_btn.setStyleSheet("padding: 2px 8px; border-radius: 7px; font-size: 11px;")
         self._clear_hist_btn.setCursor(Qt.PointingHandCursor)
         self._clear_hist_btn.setFocusPolicy(Qt.NoFocus)
         self._clear_hist_btn.setToolTip("Clear GIF history")
@@ -802,8 +834,8 @@ class GifTab(QWidget):
             if not _is_alive(tile):
                 continue
             row = idx // 2
-            tile_top = row * (119 + 9)
-            tile_bot = tile_top + 119
+            tile_top = row * (114 + 8)
+            tile_bot = tile_top + 114
             in_view = (tile_bot >= vis_top) and (tile_top <= vis_bot)
             tile.set_playing(in_view)
 
@@ -813,12 +845,16 @@ class GifTab(QWidget):
         self._fav_btn.setProperty("active", "true" if self._mode == "favorites" else "false")
         hist_cnt = len(self.config.recent_gifs)
         fav_cnt = len(self.config.favorite_gifs)
-        self._hist_btn.setText(f"History ({hist_cnt})" if hist_cnt else "History")
+        show_clear = self._mode == "history" and hist_cnt > 0
+        if show_clear:
+            self._hist_btn.setText(f"Hist ({hist_cnt})")
+        else:
+            self._hist_btn.setText(f"History ({hist_cnt})" if hist_cnt else "History")
         self._fav_btn.setText(f"Favs ({fav_cnt})" if fav_cnt else "Favorites")
         for b in (self._browse_btn, self._hist_btn, self._fav_btn):
             b.style().unpolish(b)
             b.style().polish(b)
-        self._clear_hist_btn.setVisible(self._mode == "history" and hist_cnt > 0)
+        self._clear_hist_btn.setVisible(show_clear)
         self._paste_mode_btn.setText(
             "URL" if self.config.gif_paste_mode == "url" else "IMG"
         )
@@ -923,7 +959,7 @@ class GifTab(QWidget):
         grid = QGridLayout(grid_wrap)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(9)
+        grid.setVerticalSpacing(8)
         grid.setAlignment(Qt.AlignTop)
         vlay.addWidget(grid_wrap)
 
@@ -1019,7 +1055,7 @@ class GifTab(QWidget):
         self._rendered_count = end
         if self._grid_wrap and _is_alive(self._grid_wrap):
             rows = (self._rendered_count + 1) // 2
-            self._grid_wrap.setMinimumHeight(rows * (119 + 9) if rows else 0)
+            self._grid_wrap.setMinimumHeight(rows * (114 + 8) if rows else 0)
         self._sync_visible_movies()
         self._update_footer_controls()
         if start == 0 and self._all_tiles:
@@ -1198,6 +1234,7 @@ class KaomojiTab(QWidget):
 
     insert_requested = pyqtSignal(str)
     hover_hint = pyqtSignal(str)
+    toast_requested = pyqtSignal(str)
 
     def __init__(self, config: ClipFloatConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1219,9 +1256,14 @@ class KaomojiTab(QWidget):
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(7)
+        lay.setSpacing(10)
+
+        bar_row = QHBoxLayout()
+        bar_row.setContentsMargins(0, 0, 0, 0)
+        bar_row.setSpacing(6)
 
         self._cat_bar = HorizontalPillBar()
+        self._cat_bar._lay.setSpacing(5)
         self._cat_btns: Dict[str, QPushButton] = {}
         for cat in ("All", "Recent", *KAOMOJI_CATEGORIES.keys()):
             btn = QPushButton(cat)
@@ -1231,7 +1273,19 @@ class KaomojiTab(QWidget):
             btn.clicked.connect(lambda _c, c=cat: self._set_category(c))
             self._cat_btns[cat] = btn
             self._cat_bar.add_widget(btn)
-        lay.addWidget(self._cat_bar)
+        bar_row.addWidget(self._cat_bar, 1)
+
+        self._clear_recent_btn = QPushButton("Clear")
+        self._clear_recent_btn.setObjectName("ChipBtn")
+        self._clear_recent_btn.setFixedHeight(22)
+        self._clear_recent_btn.setStyleSheet("padding: 1px 8px; border-radius: 7px; font-size: 11px;")
+        self._clear_recent_btn.setCursor(Qt.PointingHandCursor)
+        self._clear_recent_btn.setFocusPolicy(Qt.NoFocus)
+        self._clear_recent_btn.setToolTip("Clear recent kaomojis")
+        self._clear_recent_btn.clicked.connect(self._on_clear_recent)
+        self._clear_recent_btn.setVisible(False)
+        bar_row.addWidget(self._clear_recent_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(bar_row)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -1245,6 +1299,15 @@ class KaomojiTab(QWidget):
             btn.setProperty("active", "true" if cat == self._category else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        self._clear_recent_btn.setVisible(
+            self._category == "Recent" and bool(self.config.recent_kaomojis)
+        )
+
+    def _on_clear_recent(self) -> None:
+        self.config.clear_recent_kaomojis()
+        self._sync_cats()
+        self.refresh(self._query)
+        self.toast_requested.emit("Cleared recent kaomojis")
 
     def _set_category(self, cat: str) -> None:
         self._category = cat
@@ -1260,6 +1323,7 @@ class KaomojiTab(QWidget):
     def refresh(self, query: Optional[str] = None) -> None:
         if query is not None:
             self._query = query
+        self._sync_cats()
         q = self._query.strip().lower()
 
         if q:
@@ -1416,6 +1480,7 @@ class SymbolsTab(QWidget):
 
     insert_requested = pyqtSignal(str)
     hover_hint = pyqtSignal(str)
+    toast_requested = pyqtSignal(str)
 
     def __init__(self, config: ClipFloatConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1436,10 +1501,14 @@ class SymbolsTab(QWidget):
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(7)
+        lay.setSpacing(10)
+
+        bar_row = QHBoxLayout()
+        bar_row.setContentsMargins(0, 0, 0, 0)
+        bar_row.setSpacing(6)
 
         self._cat_bar = HorizontalPillBar()
-        self._cat_bar._lay.setSpacing(2)
+        self._cat_bar._lay.setSpacing(3)
         self._cat_btns: Dict[str, QPushButton] = {}
         short_labels = {"Checks & UI": "UI", "Punctuation": "Punct"}
         for cat in ("All", "Recent", *SYMBOL_CATEGORIES.keys()):
@@ -1451,7 +1520,19 @@ class SymbolsTab(QWidget):
             btn.clicked.connect(lambda _c, c=cat: self._set_category(c))
             self._cat_btns[cat] = btn
             self._cat_bar.add_widget(btn)
-        lay.addWidget(self._cat_bar)
+        bar_row.addWidget(self._cat_bar, 1)
+
+        self._clear_recent_btn = QPushButton("Clear")
+        self._clear_recent_btn.setObjectName("ChipBtn")
+        self._clear_recent_btn.setFixedHeight(22)
+        self._clear_recent_btn.setStyleSheet("padding: 1px 8px; border-radius: 7px; font-size: 11px;")
+        self._clear_recent_btn.setCursor(Qt.PointingHandCursor)
+        self._clear_recent_btn.setFocusPolicy(Qt.NoFocus)
+        self._clear_recent_btn.setToolTip("Clear recent symbols")
+        self._clear_recent_btn.clicked.connect(self._on_clear_recent)
+        self._clear_recent_btn.setVisible(False)
+        bar_row.addWidget(self._clear_recent_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(bar_row)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -1465,6 +1546,15 @@ class SymbolsTab(QWidget):
             btn.setProperty("active", "true" if cat == self._category else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        self._clear_recent_btn.setVisible(
+            self._category == "Recent" and bool(self.config.recent_symbols)
+        )
+
+    def _on_clear_recent(self) -> None:
+        self.config.clear_recent_symbols()
+        self._sync_cats()
+        self.refresh(self._query)
+        self.toast_requested.emit("Cleared recent symbols")
 
     def _set_category(self, cat: str) -> None:
         self._category = cat
@@ -1480,6 +1570,7 @@ class SymbolsTab(QWidget):
     def refresh(self, query: Optional[str] = None) -> None:
         if query is not None:
             self._query = query
+        self._sync_cats()
         q = self._query.strip().lower()
 
         if q:
@@ -1527,7 +1618,7 @@ class SymbolsTab(QWidget):
             grid.addWidget(btn, idx // cols, idx % cols)
 
         rows = (len(items) + cols - 1) // cols
-        host.setMinimumHeight(rows * (50 + 7) + 12)
+        host.setMinimumHeight(rows * (50 + 7) + 10)
         self._scroll.setWidget(host)
         self._scroll.verticalScrollBar().setValue(0)
         if self._rendered_syms:

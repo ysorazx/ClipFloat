@@ -6,12 +6,14 @@ import compileall
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
@@ -20,6 +22,7 @@ from . import __repo__, __version__
 from .config import get_data_dir
 
 GITHUB_COMMIT_API = f"https://api.github.com/repos/{__repo__}/commits/main"
+GITHUB_COMMITS_ATOM = f"https://github.com/{__repo__}/commits/main.atom"
 GITHUB_TARBALL_URL = f"https://github.com/{__repo__}/archive/refs/heads/main.tar.gz"
 USER_AGENT = f"ClipFloat/{__version__} (Linux User-Space Updater)"
 
@@ -98,12 +101,27 @@ def write_local_version_info(version: str, commit: str) -> None:
     tmp.replace(vfile)
 
 
-def _https_get(url: str, timeout: float = 12.0) -> bytes:
+def last_update_applied_age_seconds() -> float:
+    """Seconds since the last HTTPS update was installed (inf if unknown)."""
+    vfile = get_version_file()
+    if not vfile.is_file():
+        return float("inf")
+    try:
+        data = json.loads(vfile.read_text(encoding="utf-8"))
+        ts = float(data.get("updated_at") or 0.0)
+        if ts > 0.0:
+            return max(0.0, time.time() - ts)
+    except Exception:
+        pass
+    return float("inf")
+
+
+def _https_get(url: str, timeout: float = 12.0, accept: str = "application/vnd.github+json") -> bytes:
     req = urllib.request.Request(
         url,
         headers={
             "User-Agent": USER_AGENT,
-            "Accept": "application/vnd.github+json",
+            "Accept": accept,
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -112,10 +130,39 @@ def _https_get(url: str, timeout: float = 12.0) -> bytes:
         return resp.read()
 
 
+def _parse_commits_atom(atom_bytes: bytes) -> Tuple[str, str, str]:
+    """Parse GitHub's public commits/main.atom feed (immune to api.github.com 60/hr IP rate limit)."""
+    root = ET.fromstring(atom_bytes)
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    entry = root.find("a:entry", ns)
+    if entry is None:
+        entry = root.find("entry")
+    if entry is None:
+        return "", "", ""
+
+    id_txt = (entry.findtext("a:id", "", ns) or entry.findtext("id", "")).strip()
+    m = re.search(r"([0-9a-fA-F]{40})", id_txt)
+    if not m:
+        link = entry.find("a:link", ns)
+        href = link.attrib.get("href", "") if link is not None else ""
+        m = re.search(r"/commit/([0-9a-fA-F]{40})", href)
+    sha = m.group(1) if m else ""
+    title = (entry.findtext("a:title", "", ns) or entry.findtext("title", "")).strip()
+    first_line = title.splitlines()[0] if title else "Latest release"
+    updated = (entry.findtext("a:updated", "", ns) or entry.findtext("updated", "")).strip()[:10]
+    return sha, first_line[:72], updated
+
+
 def check_for_updates(timeout: float = 8.0) -> UpdateCheckResult:
-    """Query GitHub public HTTPS API for the latest commit on main (zero SSH/git required)."""
+    """Query GitHub for the latest commit on main (API + zero-rate-limit Atom feed fallback)."""
     local_ver, local_sha = read_local_version_info()
     dev = is_dev_install()
+    remote_sha = ""
+    first_line = "Latest release"
+    date_str = ""
+    last_err = ""
+
+    # 1. Primary: GitHub public REST API
     try:
         raw = _https_get(GITHUB_COMMIT_API, timeout=timeout)
         data = json.loads(raw.decode("utf-8"))
@@ -124,34 +171,23 @@ def check_for_updates(timeout: float = 8.0) -> UpdateCheckResult:
         raw_msg = str(commit_obj.get("message") or "").strip()
         first_line = raw_msg.splitlines()[0] if raw_msg else "Latest release"
         date_str = str((commit_obj.get("committer") or {}).get("date") or "")[:10]
-
-        if not remote_sha:
-            return UpdateCheckResult(
-                ok=False,
-                update_available=False,
-                local_version=local_ver,
-                local_commit=local_sha,
-                remote_commit="",
-                remote_message="",
-                remote_date="",
-                error="Invalid response from GitHub API",
-                is_dev_install=dev,
-            )
-
-        up_to_date = bool(local_sha) and (
-            remote_sha.startswith(local_sha) or local_sha.startswith(remote_sha)
-        )
-        return UpdateCheckResult(
-            ok=True,
-            update_available=not up_to_date,
-            local_version=local_ver,
-            local_commit=local_sha,
-            remote_commit=remote_sha,
-            remote_message=first_line[:72],
-            remote_date=date_str,
-            is_dev_install=dev,
-        )
     except Exception as exc:
+        last_err = str(exc)
+
+    # 2. Fallback: GitHub public Atom feed (NO 60 req/hr shared-IP REST rate limit!)
+    if not remote_sha:
+        try:
+            atom_raw = _https_get(
+                GITHUB_COMMITS_ATOM,
+                timeout=timeout,
+                accept="application/atom+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            remote_sha, first_line, date_str = _parse_commits_atom(atom_raw)
+        except Exception as exc2:
+            if not last_err:
+                last_err = str(exc2)
+
+    if not remote_sha:
         return UpdateCheckResult(
             ok=False,
             update_available=False,
@@ -160,9 +196,23 @@ def check_for_updates(timeout: float = 8.0) -> UpdateCheckResult:
             remote_commit="",
             remote_message="",
             remote_date="",
-            error=str(exc),
+            error=last_err or "Invalid response from GitHub",
             is_dev_install=dev,
         )
+
+    up_to_date = bool(local_sha) and (
+        remote_sha.startswith(local_sha) or local_sha.startswith(remote_sha)
+    )
+    return UpdateCheckResult(
+        ok=True,
+        update_available=not up_to_date,
+        local_version=local_ver,
+        local_commit=local_sha,
+        remote_commit=remote_sha,
+        remote_message=first_line[:72],
+        remote_date=date_str,
+        is_dev_install=dev,
+    )
 
 
 def safe_extract_tarball(tar_bytes: bytes, dest_dir: Path) -> Path:

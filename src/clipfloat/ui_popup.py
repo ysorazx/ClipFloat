@@ -196,15 +196,17 @@ class _PrivacyCurtain(QFrame):
         path.quadTo(0.0, h, 0.0, h - r)
         path.closeSubpath()
 
-        grad = QLinearGradient(0, 0, w * 0.7, h)
-        grad.setColorAt(0.0, QColor(78, 80, 84, 255))
-        grad.setColorAt(0.32, QColor(52, 53, 56, 255))
-        grad.setColorAt(1.0, QColor(40, 42, 45, 255))
+        grad = QLinearGradient(0, 0, w * 0.78, h * 0.92)
+        grad.setColorAt(0.0, QColor(94, 94, 96, 255))
+        grad.setColorAt(0.24, QColor(65, 66, 68, 255))
+        grad.setColorAt(0.55, QColor(47, 48, 50, 255))
+        grad.setColorAt(1.0, QColor(44, 45, 47, 255))
         p.fillPath(path, grad)
 
-        # Subtle frosted glass radial sheen near top-left
-        sheen = QRadialGradient(w * 0.16, h * 0.10, w * 0.65)
-        sheen.setColorAt(0.0, QColor(255, 255, 255, 26))
+        # Frosted studio top-left radial glow matching 14-Privacy-Shield
+        sheen = QRadialGradient(w * 0.06, h * 0.04, w * 0.72)
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 36))
+        sheen.setColorAt(0.45, QColor(255, 255, 255, 10))
         sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
         p.fillPath(path, sheen)
 
@@ -282,56 +284,85 @@ class _FluentContainer(QFrame):
         path.addRoundedRect(rect, 17.0, 17.0)
 
         alpha = int(round(self._surface_opacity * 255))
-        body_grad = QLinearGradient(0, 0, 0, h)
-        body_grad.setColorAt(0.0, QColor(31, 32, 34, alpha))
-        body_grad.setColorAt(0.18, QColor(26, 27, 29, alpha))
-        body_grad.setColorAt(1.0, QColor(24, 25, 27, alpha))
-        p.fillPath(path, body_grad)
+        # Deep obsidian matte graphite base (RGB 23,24,26)
+        p.fillPath(path, QColor(23, 24, 26, alpha))
 
         p.save()
         p.setClipPath(path)
 
-        # Elevated liquid-glass header strip (51px)
-        hdr_h = 51.0
-        hdr_grad = QLinearGradient(0, 0, w, 0)
-        hdr_grad.setColorAt(0.0, QColor(54, 55, 58, alpha))
-        hdr_grad.setColorAt(0.28, QColor(36, 37, 39, alpha))
-        hdr_grad.setColorAt(1.0, QColor(28, 29, 31, alpha))
-        p.fillRect(QRectF(0.0, 0.0, w, hdr_h), hdr_grad)
+        # Signature ClipFloat Graphite full-shell top-left silver-white studio glass bloom:
+        # Pixel-matched to 01-Clipboard.png: (6,6)=112 -> (6,58)=62 -> (6,144)=41 -> (6,290)=33 -> right=24
+        broad_bloom = QRadialGradient(0.0, 0.0, 320.0)
+        broad_bloom.setColorAt(0.0, QColor(118, 119, 122, int(116 * self._surface_opacity)))
+        broad_bloom.setColorAt(0.22, QColor(90, 91, 94, int(78 * self._surface_opacity)))
+        broad_bloom.setColorAt(0.48, QColor(56, 57, 60, int(40 * self._surface_opacity)))
+        broad_bloom.setColorAt(0.78, QColor(36, 37, 40, int(16 * self._surface_opacity)))
+        broad_bloom.setColorAt(1.0, QColor(23, 24, 26, 0))
+        p.fillRect(QRectF(0.0, 0.0, w, h * 0.72), broad_bloom)
 
-        # Signature top-left frosted specular glass sheen across bezel & header
-        tl_sheen = QRadialGradient(18.0, 10.0, 165.0)
-        tl_sheen.setColorAt(0.0, QColor(255, 255, 255, int(34 * self._surface_opacity)))
-        tl_sheen.setColorAt(0.42, QColor(255, 255, 255, int(10 * self._surface_opacity)))
-        tl_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(QRectF(0.0, 0.0, w, hdr_h + 70.0), tl_sheen)
+        # Concentrated top-left bezel corner frost highlight
+        corner_bloom = QRadialGradient(6.0, 4.0, 125.0)
+        corner_bloom.setColorAt(0.0, QColor(172, 173, 176, int(84 * self._surface_opacity)))
+        corner_bloom.setColorAt(0.38, QColor(112, 113, 117, int(36 * self._surface_opacity)))
+        corner_bloom.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.fillRect(QRectF(0.0, 0.0, w * 0.65, 145.0), corner_bloom)
 
-        # Subtle bottom-right ambient glass lift
-        br_sheen = QRadialGradient(w - 24.0, h - 12.0, 120.0)
-        br_sheen.setColorAt(0.0, QColor(255, 255, 255, int(12 * self._surface_opacity)))
-        br_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(QRectF(0.0, h - 100.0, w, 100.0), br_sheen)
+        # Subtle header horizontal top gloss (y=0..52)
+        hdr_h = 52.0
+        hdr_gloss = QLinearGradient(0, 0, w, hdr_h)
+        hdr_gloss.setColorAt(0.0, QColor(255, 255, 255, int(22 * self._surface_opacity)))
+        hdr_gloss.setColorAt(0.45, QColor(255, 255, 255, int(10 * self._surface_opacity)))
+        hdr_gloss.setColorAt(1.0, QColor(255, 255, 255, int(6 * self._surface_opacity)))
+        p.fillRect(QRectF(0.0, 0.0, w, hdr_h), hdr_gloss)
 
-        # Crisp header separator
-        p.setPen(QPen(QColor(255, 255, 255, 30), 1.0))
-        p.drawLine(0, int(hdr_h), int(w), int(hdr_h))
-
-        # Subtle footer strip (35px) with crisp top separator
+        # Subtle footer ambient glass lift (RGB 30..34) + soft bottom-right specular bloom (RGB 44..48)
         foot_h = 35.0
         foot_y = h - foot_h
-        p.fillRect(QRectF(0.0, foot_y, w, foot_h), QColor(28, 29, 31, alpha))
-        p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+        foot_grad = QLinearGradient(0, foot_y, w, h)
+        foot_grad.setColorAt(0.0, QColor(30, 31, 33, alpha))
+        foot_grad.setColorAt(0.65, QColor(32, 33, 36, alpha))
+        foot_grad.setColorAt(1.0, QColor(38, 40, 43, alpha))
+        p.fillRect(QRectF(0.0, foot_y, w, foot_h), foot_grad)
+
+        br_sheen = QRadialGradient(w - 14.0, h - 8.0, 115.0)
+        br_sheen.setColorAt(0.0, QColor(255, 255, 255, int(24 * self._surface_opacity)))
+        br_sheen.setColorAt(0.55, QColor(255, 255, 255, int(8 * self._surface_opacity)))
+        br_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.fillRect(QRectF(w * 0.45, h - 115.0, w * 0.55, 115.0), br_sheen)
+
+        # Gradient header divider at y=52 (brighter silver on left RGB 90 -> mid 70 -> right 59)
+        hdr_sep_grad = QLinearGradient(0, hdr_h, w, hdr_h)
+        hdr_sep_grad.setColorAt(0.0, QColor(102, 102, 104, 210))
+        hdr_sep_grad.setColorAt(0.45, QColor(74, 74, 76, 200))
+        hdr_sep_grad.setColorAt(1.0, QColor(62, 63, 65, 195))
+        p.setPen(QPen(hdr_sep_grad, 1.0))
+        p.drawLine(0, int(hdr_h), int(w), int(hdr_h))
+
+        # Crisp footer top divider
+        p.setPen(QPen(QColor(255, 255, 255, 32), 1.0))
         p.drawLine(0, int(foot_y), int(w), int(foot_y))
 
         p.restore()
 
-        # Metallic glass gradient outer bezel rim (bright specular top-left, crisp silver top & bottom)
-        rim_grad = QLinearGradient(0, 0, w * 0.9, h)
-        rim_grad.setColorAt(0.0, QColor(255, 255, 255, 225))
-        rim_grad.setColorAt(0.16, QColor(232, 234, 240, 128))
-        rim_grad.setColorAt(0.55, QColor(155, 159, 166, 76))
-        rim_grad.setColorAt(1.0, QColor(225, 228, 236, 132))
-        p.setPen(QPen(rim_grad, 1.3))
+        # Studio-lit top & bottom metallic silver bezel rim (pixel-matched: Top=220, Bot=196, Sides=78)
+        p.setPen(QPen(QColor(82, 84, 88, 230), 1.25))
+        p.drawPath(path)
+
+        tb_rim = QLinearGradient(0, 0, 0, h)
+        tb_rim.setColorAt(0.00, QColor(228, 229, 230, 245))
+        tb_rim.setColorAt(0.06, QColor(175, 176, 180, 145))
+        tb_rim.setColorAt(0.18, QColor(86, 88, 92, 0))
+        tb_rim.setColorAt(0.84, QColor(86, 88, 92, 0))
+        tb_rim.setColorAt(0.95, QColor(168, 170, 174, 150))
+        tb_rim.setColorAt(1.00, QColor(206, 207, 210, 238))
+        p.setPen(QPen(tb_rim, 1.3))
+        p.drawPath(path)
+
+        tl_rim = QRadialGradient(14.0, 14.0, 110.0)
+        tl_rim.setColorAt(0.0, QColor(242, 243, 245, 210))
+        tl_rim.setColorAt(0.55, QColor(205, 206, 210, 95))
+        tl_rim.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.setPen(QPen(tl_rim, 1.35))
         p.drawPath(path)
         p.end()
 
@@ -354,6 +385,7 @@ class ClipFloatPopup(QWidget):
     queue_clear_requested = pyqtSignal()
     queue_paste_next_requested = pyqtSignal()
     privacy_settings_changed = pyqtSignal()
+    auto_update_enabled = pyqtSignal()
 
     SHADOW_MARGIN = 14
     CARD_PAGE_SIZE = 30
@@ -515,20 +547,20 @@ class ClipFloatPopup(QWidget):
         self._stack = QStackedWidget()
         surf_lay.addWidget(self._stack, 1)
 
-        # Page 0: Search Bar + Master Tab Stack
+        # Page 0: Search Bar + Master Tab Stack (exact Graphite vertical rhythm: 12px -> 31px -> 12px)
         page_main = QWidget()
         main_lay = QVBoxLayout(page_main)
-        main_lay.setContentsMargins(0, 5, 0, 0)
-        main_lay.setSpacing(8)
+        main_lay.setContentsMargins(0, 12, 0, 0)
+        main_lay.setSpacing(12)
 
         # Fluent Search Bar with crisp vector magnifying glass
         self._search_box = QFrame()
         self._search_box.setObjectName("SearchBox")
         sb_lay = QHBoxLayout(self._search_box)
-        sb_lay.setContentsMargins(11, 0, 6, 0)
-        sb_lay.setSpacing(8)
+        sb_lay.setContentsMargins(12, 0, 6, 0)
+        sb_lay.setSpacing(9)
         search_ico = QLabel()
-        search_ico.setPixmap(render_svg_pixmap("search", "#F0F0F4", 16))
+        search_ico.setPixmap(render_svg_pixmap("search", "#E8E9EE", 15))
         sb_lay.addWidget(search_ico)
 
         self._search = QLineEdit()
@@ -551,9 +583,10 @@ class ClipFloatPopup(QWidget):
         clip_tab = QWidget()
         clip_lay = QVBoxLayout(clip_tab)
         clip_lay.setContentsMargins(0, 0, 0, 0)
-        clip_lay.setSpacing(7)
+        clip_lay.setSpacing(11)
 
         filter_bar = HorizontalPillBar()
+        filter_bar._lay.setSpacing(10)
         self._filter_btns: Dict[str, QPushButton] = {}
         for key, label in (
             ("all", "All"),
@@ -565,6 +598,7 @@ class ClipFloatPopup(QWidget):
         ):
             btn = QPushButton(label)
             btn.setObjectName("FilterPill")
+            btn.setStyleSheet("padding: 2px 10px;")
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.clicked.connect(lambda _c, k=key: self._set_category(k))
@@ -575,10 +609,10 @@ class ClipFloatPopup(QWidget):
         # Sequential Paste Queue status bar (hidden until items are queued)
         self._queue_bar = QFrame()
         self._queue_bar.setObjectName("SelectionBar")
-        self._queue_bar.setFixedHeight(36)
+        self._queue_bar.setFixedHeight(32)
         self._queue_bar.setVisible(False)
         qbl = QHBoxLayout(self._queue_bar)
-        qbl.setContentsMargins(11, 4, 7, 4)
+        qbl.setContentsMargins(11, 3, 6, 3)
         qbl.setSpacing(6)
         self._queue_lbl = QLabel("")
         self._queue_lbl.setStyleSheet("color: #F4F4F6; font-size: 12px; font-weight: 600;")
@@ -586,14 +620,14 @@ class ClipFloatPopup(QWidget):
         qbl.addWidget(self._queue_lbl, 1)
         q_next = QPushButton("Paste Next")
         q_next.setObjectName("WhiteChipBtn")
-        q_next.setFixedHeight(25)
+        q_next.setFixedHeight(23)
         q_next.setCursor(Qt.PointingHandCursor)
         q_next.setFocusPolicy(Qt.NoFocus)
         q_next.clicked.connect(self.queue_paste_next_requested.emit)
         qbl.addWidget(q_next)
         q_clr = QPushButton("Clear")
         q_clr.setObjectName("ChipBtn")
-        q_clr.setFixedHeight(25)
+        q_clr.setFixedHeight(23)
         q_clr.setCursor(Qt.PointingHandCursor)
         q_clr.setFocusPolicy(Qt.NoFocus)
         q_clr.clicked.connect(self.queue_clear_requested.emit)
@@ -603,10 +637,10 @@ class ClipFloatPopup(QWidget):
         # Multi-select batch bar
         self._sel_bar = QFrame()
         self._sel_bar.setObjectName("SelectionBar")
-        self._sel_bar.setFixedHeight(36)
+        self._sel_bar.setFixedHeight(32)
         self._sel_bar.setVisible(False)
         sbl = QHBoxLayout(self._sel_bar)
-        sbl.setContentsMargins(11, 4, 7, 4)
+        sbl.setContentsMargins(11, 3, 6, 3)
         sbl.setSpacing(5)
         self._sel_lbl = QLabel("0 selected")
         self._sel_lbl.setStyleSheet("color: #F4F4F6; font-size: 12px; font-weight: 600;")
@@ -621,7 +655,7 @@ class ClipFloatPopup(QWidget):
         ):
             b = QPushButton(label)
             b.setObjectName("ChipBtn")
-            b.setFixedHeight(25)
+            b.setFixedHeight(23)
             if label == "Delete":
                 b.setProperty("danger", "true")
             b.setCursor(Qt.PointingHandCursor)
@@ -650,6 +684,7 @@ class ClipFloatPopup(QWidget):
         self._emoji_tab = EmojiTab(self.config, self.media)
         self._emoji_tab.insert_requested.connect(self._on_insert_expression)
         self._emoji_tab.hover_hint.connect(self._set_hover_footer)
+        self._emoji_tab.toast_requested.connect(self.show_toast)
         self._tab_stack.addWidget(self._emoji_tab)
 
         # Tab 2: GIF
@@ -664,12 +699,14 @@ class ClipFloatPopup(QWidget):
         self._kaomoji_tab = KaomojiTab(self.config)
         self._kaomoji_tab.insert_requested.connect(self._on_insert_expression)
         self._kaomoji_tab.hover_hint.connect(self._set_hover_footer)
+        self._kaomoji_tab.toast_requested.connect(self.show_toast)
         self._tab_stack.addWidget(self._kaomoji_tab)
 
         # Tab 4: Symbols
         self._symbols_tab = SymbolsTab(self.config)
         self._symbols_tab.insert_requested.connect(self._on_insert_expression)
         self._symbols_tab.hover_hint.connect(self._set_hover_footer)
+        self._symbols_tab.toast_requested.connect(self.show_toast)
         self._tab_stack.addWidget(self._symbols_tab)
 
         self._stack.addWidget(page_main)
@@ -689,6 +726,7 @@ class ClipFloatPopup(QWidget):
         self._settings_drawer = SettingsDrawer(self.config)
         self._settings_drawer.back_requested.connect(self._show_main_page)
         self._settings_drawer.config_updated.connect(self._on_settings_updated)
+        self._settings_drawer.auto_update_enabled.connect(self.auto_update_enabled.emit)
         self._settings_drawer.gif_config_updated.connect(self._gif_tab.refresh)
         self._settings_drawer.opacity_preview.connect(self._surface.set_surface_opacity)
         self._settings_drawer.hotkey_apply_requested.connect(self.hotkey_apply_requested.emit)
@@ -958,13 +996,19 @@ class ClipFloatPopup(QWidget):
             self._shield_timer.stop()
             return
         if self.x11.is_printscreen_pressed():
-            self.dismiss()
+            if self.keep_open:
+                self._show_privacy_curtain("PrintScreen detected — click to reveal")
+            else:
+                self.dismiss()
             return
         self._shield_tick += 1
         if self._shield_tick % 3 == 0:
             tool = self.x11.detect_active_screenshot_tool()
             if tool and tool != self._shield_revealed_tool:
-                self.dismiss()
+                if self.keep_open:
+                    self._show_privacy_curtain(f"Screen capture tool active ({tool}) — click to reveal")
+                else:
+                    self.dismiss()
 
     def showEvent(self, event) -> None:
         self._shown_at = time.monotonic()
@@ -1434,6 +1478,10 @@ class ClipFloatPopup(QWidget):
         self._keep_btn.setProperty("keepActive", "true" if self.keep_open else "false")
         self._keep_btn.style().unpolish(self._keep_btn)
         self._keep_btn.style().polish(self._keep_btn)
+        if self.keep_open and hasattr(self, "_privacy_curtain") and self._privacy_curtain.isVisible():
+            if not (self.config.anti_screenshot and self.x11.detect_active_screenshot_tool()):
+                self._privacy_curtain.hide()
+        self.raise_()
         self.show_toast("Pinned open" if self.keep_open else "Auto-dismiss enabled")
 
     # ── Dump All Logic ────────────────────────────────────────────
@@ -1736,15 +1784,16 @@ class ClipFloatPopup(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
-        if self.config.anti_screenshot and self.keep_open and self.isVisible() and not self._modal_open:
-            self._show_privacy_curtain("Hover or click to reveal clipboard content")
         super().leaveEvent(event)
 
     def changeEvent(self, event) -> None:
         if event.type() == QEvent.ActivationChange:
             if not self.isActiveWindow() and self.isVisible() and not self._modal_open:
-                if self.config.anti_screenshot and (time.monotonic() - self._shown_at) > 0.12:
+                # When Keep-on-Top is enabled, NEVER auto-dismiss or cover the popup on clicks outside!
+                if self.keep_open:
+                    pass
+                elif self.config.anti_screenshot and (time.monotonic() - self._shown_at) > 0.12:
                     self.dismiss()
-                elif not self.keep_open and (time.monotonic() - self._shown_at) > 0.22:
+                elif (time.monotonic() - self._shown_at) > 0.22:
                     self.dismiss()
         super().changeEvent(event)

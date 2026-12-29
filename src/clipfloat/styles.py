@@ -108,18 +108,17 @@ QPushButton#HeaderIconBtn[paused="true"] {{
     border: 1px solid rgba(255, 255, 255, 0.20);
 }}
 
-/* ── Search Input (Recessed Graphite Glass Well) ── */
+/* ── Search Input (Recessed Graphite Glass Well — pure white/silver rim, no blue) ── */
 QFrame#SearchBox {{
-    background-color: #161719;
-    border: 1px solid rgba(255, 255, 255, 0.28);
-    border-radius: 10px;
-    min-height: 34px;
-    max-height: 34px;
+    background-color: rgba(21, 22, 24, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.30);
+    border-radius: 9px;
+    min-height: 31px;
+    max-height: 31px;
 }}
 QFrame#SearchBox[focused="true"] {{
-    background-color: #151618;
-    border: 1px solid rgba(106, 204, 251, 0.62);
-    border-bottom: 2px solid {ACCENT};
+    background-color: rgba(19, 20, 22, 0.97);
+    border: 1px solid rgba(255, 255, 255, 0.46);
 }}
 QLineEdit#SearchInput {{
     background: transparent;
@@ -407,37 +406,38 @@ QPushButton#CardActionBtn[danger="true"]:hover {{
 /* ── Layered Liquid-Graphite Clipboard Cards ── */
 QFrame#ClipboardCard {{
     background-color: qlineargradient(
-        x1:0, y1:0, x2:0, y2:1,
-        stop:0 #28292B,
-        stop:1 #222325
+        x1:0, y1:0, x2:0.8, y2:1,
+        stop:0 #2E2F32,
+        stop:0.55 #27282A,
+        stop:1 #252628
     );
-    border: 1px solid rgba(255, 255, 255, 0.17);
+    border: 1px solid rgba(255, 255, 255, 0.19);
     border-radius: 12px;
 }}
 QFrame#ClipboardCard:hover {{
     background-color: qlineargradient(
-        x1:0, y1:0, x2:0, y2:1,
-        stop:0 #35373A,
-        stop:1 #2D2F32
+        x1:0, y1:0, x2:0.8, y2:1,
+        stop:0 #3B3C3F,
+        stop:1 #2F3033
     );
-    border: 1px solid rgba(255, 255, 255, 0.30);
+    border: 1px solid rgba(255, 255, 255, 0.34);
 }}
 QFrame#ClipboardCard[highlighted="true"] {{
     background-color: qlineargradient(
-        x1:0, y1:0, x2:0, y2:1,
-        stop:0 #505255,
-        stop:0.55 #444649,
-        stop:1 #494B4E
+        x1:0, y1:0, x2:0.85, y2:1,
+        stop:0 #5A5B5D,
+        stop:0.48 #464749,
+        stop:1 #4B4C4F
     );
-    border: 1px solid rgba(255, 255, 255, 0.54);
+    border: 1px solid rgba(255, 255, 255, 0.62);
 }}
 QFrame#ClipboardCard[multiSelected="true"] {{
     background-color: qlineargradient(
-        x1:0, y1:0, x2:0, y2:1,
-        stop:0 #4C4E51,
-        stop:1 #404245
+        x1:0, y1:0, x2:0.85, y2:1,
+        stop:0 #545557,
+        stop:1 #424346
     );
-    border: 1px solid rgba(255, 255, 255, 0.52);
+    border: 1px solid rgba(255, 255, 255, 0.56);
 }}
 QFrame#ClipboardCard[highlighted="true"] QLabel#MetaLabel,
 QFrame#ClipboardCard[multiSelected="true"] QLabel#MetaLabel {{
@@ -517,12 +517,13 @@ QPushButton#SymbolTile:hover, QPushButton#SymbolTile[kbFocused="true"] {{
 
 QFrame#SelectionBar {{
     background-color: qlineargradient(
-        x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba(255, 255, 255, 0.17),
-        stop:1 rgba(255, 255, 255, 0.09)
+        x1:0, y1:0, x2:1, y2:0,
+        stop:0 rgba(88, 89, 92, 0.90),
+        stop:0.5 rgba(72, 73, 76, 0.88),
+        stop:1 rgba(64, 65, 68, 0.88)
     );
-    border: 1px solid rgba(255, 255, 255, 0.28);
-    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.34);
+    border-radius: 9px;
 }}
 QFrame#SelectionBar QPushButton#ChipBtn {{
     border-radius: 7px;

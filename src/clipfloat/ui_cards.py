@@ -200,15 +200,9 @@ class ClipboardCard(QFrame):
 
     def _build_ui(self, quick_index: Optional[int]) -> None:
         root = QHBoxLayout(self)
-        root.setContentsMargins(10, 8, 10, 8)
+        self._root_lay = root
+        self._sync_root_margins()
         root.setSpacing(9)
-
-        # Crisp pure-white 3px vertical pill on highlighted card (hidden during multi-select)
-        self._accent_bar = QFrame()
-        self._accent_bar.setFixedWidth(3)
-        self._accent_bar.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
-        root.addWidget(self._accent_bar)
-        self._update_accent_bar()
 
         # Monochrome check circle for multi-select mode
         self._select_circle = SelectCircle(self._multi_selected)
@@ -434,11 +428,20 @@ class ClipboardCard(QFrame):
             if has_badges:
                 content_col.addWidget(preview)
             else:
+                # Hover/select tools sit cleanly ABOVE plain-text content so hovering NEVER pushes text right!
+                tools_row = QHBoxLayout()
+                tools_row.setContentsMargins(0, 0, 0, 0)
+                tools_row.setSpacing(0)
+                tools_row.addStretch(1)
+                tools_row.addWidget(self._actions_box, 0, Qt.AlignTop | Qt.AlignRight)
+                content_col.addLayout(tools_row)
+
                 plain_row = QHBoxLayout()
                 plain_row.setContentsMargins(0, 0, 0, 0)
                 plain_row.setSpacing(8)
                 plain_row.addWidget(preview, 1)
-                _add_right_controls(plain_row)
+                plain_row.addWidget(self._pinned_indicator, 0, Qt.AlignTop | Qt.AlignRight)
+                plain_row.addWidget(self._index_lbl, 0, Qt.AlignTop | Qt.AlignRight)
                 content_col.addLayout(plain_row)
 
         # Metadata footer line inside card (omitted for FILE and IMAGE which show it inline)
@@ -483,13 +486,24 @@ class ClipboardCard(QFrame):
         if self.item.text_content:
             QDesktopServices.openUrl(QUrl(self.item.text_content.strip()))
 
-    def _update_accent_bar(self) -> None:
+    def _sync_root_margins(self) -> None:
         if self._selection_mode or self._multi_selected:
-            self._accent_bar.setVisible(False)
-            return
-        self._accent_bar.setVisible(self._highlighted)
-        color = "#F5F5F7" if self._highlighted else "transparent"
-        self._accent_bar.setStyleSheet(f"background-color: {color}; border-radius: 1.5px;")
+            self._root_lay.setContentsMargins(10, 8, 10, 8)
+        else:
+            # Fixed 19px left inset keeps EVERY card's content aligned on one vertical axis;
+            # the 3px white pill paints cleanly inside the left gutter (x=8..11) with ZERO shift!
+            self._root_lay.setContentsMargins(19, 8, 10, 8)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._highlighted and not self._selection_mode and not self._multi_selected:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#F5F5F7"))
+            bar_h = max(12.0, float(self.height()) - 18.0)
+            p.drawRoundedRect(QRectF(8.0, 9.0, 3.0, bar_h), 1.5, 1.5)
+            p.end()
 
     def _sync_action_visibility(self) -> None:
         if self._selection_mode:
@@ -516,19 +530,20 @@ class ClipboardCard(QFrame):
         self.setProperty("highlighted", "true" if highlighted else "false")
         self.style().unpolish(self)
         self.style().polish(self)
-        self._update_accent_bar()
         self._sync_action_visibility()
+        self.update()
 
     def set_multi_selected(self, selected: bool, selection_mode: bool) -> None:
         self._multi_selected = selected
         self._selection_mode = selection_mode
         self._select_circle.set_checked(selected)
         self._select_circle.setVisible(selection_mode or selected)
+        self._sync_root_margins()
         self.setProperty("multiSelected", "true" if selected else "false")
         self.style().unpolish(self)
         self.style().polish(self)
-        self._update_accent_bar()
         self._sync_action_visibility()
+        self.update()
 
     def enterEvent(self, event) -> None:
         self._hovered = True
