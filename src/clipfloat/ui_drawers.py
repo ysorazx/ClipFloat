@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from PyQt5.QtCore import QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QPixmap
+from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt5.QtGui import (
+    QColor,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QSyntaxHighlighter,
+    QTextCharFormat,
+)
 from PyQt5.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -38,6 +47,38 @@ from .styles import ACCENT_TEXT, ToggleSwitch
 from .updater import UpdateCheckResult, apply_https_update, check_for_updates, read_local_version_info
 
 
+def _paint_spin_chevrons(widget: QWidget) -> None:
+    """Paint crisp antialiased Graphite ^ / v chevrons on the right edge of spinboxes."""
+    p = QPainter(widget)
+    p.setRenderHint(QPainter.Antialiasing)
+    alpha = 210 if widget.isEnabled() else 90
+    pen = QPen(QColor(235, 236, 240, alpha), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    cx = float(widget.width() - 12)
+    cy = float(widget.height()) / 2.0
+    # Up chevron ^
+    p.drawLine(QPointF(cx - 3.0, cy - 2.2), QPointF(cx, cy - 5.2))
+    p.drawLine(QPointF(cx, cy - 5.2), QPointF(cx + 3.0, cy - 2.2))
+    # Down chevron v
+    p.drawLine(QPointF(cx - 3.0, cy + 2.2), QPointF(cx, cy + 5.2))
+    p.drawLine(QPointF(cx, cy + 5.2), QPointF(cx + 3.0, cy + 2.2))
+    p.end()
+
+
+def _paint_combo_chevron(widget: QWidget) -> None:
+    """Paint crisp antialiased Graphite downward chevron on the right edge of comboboxes."""
+    p = QPainter(widget)
+    p.setRenderHint(QPainter.Antialiasing)
+    alpha = 215 if widget.isEnabled() else 90
+    pen = QPen(QColor(235, 236, 240, alpha), 1.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    cx = float(widget.width() - 14)
+    cy = float(widget.height()) / 2.0
+    p.drawLine(QPointF(cx - 4.0, cy - 2.0), QPointF(cx, cy + 2.2))
+    p.drawLine(QPointF(cx, cy + 2.2), QPointF(cx + 4.0, cy - 2.0))
+    p.end()
+
+
 class _ScrollSafeSlider(QSlider):
     """QSlider that ignores mouse-wheel events so scrolling Settings never shifts sliders."""
 
@@ -50,7 +91,7 @@ class _ScrollSafeSlider(QSlider):
 
 
 class _ScrollSafeSpinBox(QSpinBox):
-    """QSpinBox that ignores mouse-wheel events so scrolling Settings never edits numbers."""
+    """QSpinBox that ignores mouse-wheel events and paints sleek Graphite chevrons."""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -58,10 +99,14 @@ class _ScrollSafeSpinBox(QSpinBox):
 
     def wheelEvent(self, event) -> None:
         event.ignore()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        _paint_spin_chevrons(self)
 
 
 class _ScrollSafeDoubleSpinBox(QDoubleSpinBox):
-    """QDoubleSpinBox that ignores mouse-wheel events so scrolling Settings never edits values."""
+    """QDoubleSpinBox that ignores mouse-wheel events and paints sleek Graphite chevrons."""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -69,10 +114,14 @@ class _ScrollSafeDoubleSpinBox(QDoubleSpinBox):
 
     def wheelEvent(self, event) -> None:
         event.ignore()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        _paint_spin_chevrons(self)
 
 
 class _ScrollSafeComboBox(QComboBox):
-    """QComboBox that ignores mouse-wheel events when closed so scrolling never swaps choices."""
+    """QComboBox that ignores mouse-wheel events when closed and paints a sleek chevron."""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -80,23 +129,28 @@ class _ScrollSafeComboBox(QComboBox):
 
     def wheelEvent(self, event) -> None:
         event.ignore()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        _paint_combo_chevron(self)
 
 
 def _drawer_header(title: str, on_back: Callable[[], None]) -> QHBoxLayout:
     row = QHBoxLayout()
-    row.setContentsMargins(0, 0, 0, 4)
-    row.setSpacing(8)
+    row.setContentsMargins(0, 2, 0, 6)
+    row.setSpacing(10)
     back = QPushButton("Back")
     back.setObjectName("SecondaryBtn")
-    back.setIcon(svg_icon("back", "#E5E5E5", 13))
+    back.setIcon(svg_icon("back", "#F2F2F5", 13))
     back.setIconSize(QSize(13, 13))
     back.setCursor(Qt.PointingHandCursor)
-    back.setFixedHeight(28)
+    back.setFixedHeight(30)
+    back.setStyleSheet("padding: 4px 11px; border-radius: 9px; font-size: 12px; font-weight: 500;")
     back.clicked.connect(on_back)
     row.addWidget(back)
 
     lbl = QLabel(title)
-    lbl.setStyleSheet("font-size: 14px; font-weight: 700; color: #F5F5F5;")
+    lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #F5F5F7;")
     row.addWidget(lbl)
     row.addStretch(1)
     return row
@@ -143,7 +197,7 @@ class DumpDrawer(QFrame):
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(9)
+        lay.setSpacing(7)
 
         lay.addLayout(_drawer_header("Dump Everything at Once", self.back_requested.emit))
 
@@ -237,7 +291,7 @@ class DumpDrawer(QFrame):
         self._preview = QPlainTextEdit()
         self._preview.setObjectName("DumpPreview")
         self._preview.setReadOnly(True)
-        self._preview.setMinimumHeight(96)
+        self._preview.setMinimumHeight(86)
         lay.addWidget(self._preview, 1)
 
         self._img_note = QLabel("")
@@ -249,30 +303,33 @@ class DumpDrawer(QFrame):
 
         # Action buttons — 2 clean rows so all 4 buttons fit comfortably inside 412px width
         act_row_top = QHBoxLayout()
-        act_row_top.setSpacing(6)
+        act_row_top.setSpacing(8)
         self._paste_btn = QPushButton("Paste All")
         self._paste_btn.setObjectName("PrimaryBtn")
-        self._paste_btn.setIcon(svg_icon("bolt", ACCENT_TEXT, 13))
-        self._paste_btn.setIconSize(QSize(13, 13))
+        self._paste_btn.setFixedHeight(36)
+        self._paste_btn.setIcon(svg_icon("bolt", ACCENT_TEXT, 14))
+        self._paste_btn.setIconSize(QSize(14, 14))
         self._paste_btn.setCursor(Qt.PointingHandCursor)
         self._paste_btn.clicked.connect(self.trigger_paste_all)
-        act_row_top.addWidget(self._paste_btn, 2)
+        act_row_top.addWidget(self._paste_btn, 3)
 
         self._copy_btn = QPushButton("Copy All")
         self._copy_btn.setObjectName("SecondaryBtn")
-        self._copy_btn.setIcon(svg_icon("copy", "#E5E5E5", 13))
-        self._copy_btn.setIconSize(QSize(13, 13))
+        self._copy_btn.setFixedHeight(36)
+        self._copy_btn.setIcon(svg_icon("copy", "#F2F2F5", 14))
+        self._copy_btn.setIconSize(QSize(14, 14))
         self._copy_btn.setCursor(Qt.PointingHandCursor)
         self._copy_btn.clicked.connect(self.trigger_copy_all)
-        act_row_top.addWidget(self._copy_btn, 1)
+        act_row_top.addWidget(self._copy_btn, 2)
         lay.addLayout(act_row_top)
 
         act_row_bot = QHBoxLayout()
-        act_row_bot.setSpacing(6)
+        act_row_bot.setSpacing(8)
         self._queue_btn = QPushButton("Queue 1×1")
         self._queue_btn.setObjectName("SecondaryBtn")
-        self._queue_btn.setIcon(svg_icon("dump", "#E5E5E5", 13))
-        self._queue_btn.setIconSize(QSize(13, 13))
+        self._queue_btn.setFixedHeight(35)
+        self._queue_btn.setIcon(svg_icon("dump", "#F2F2F5", 14))
+        self._queue_btn.setIconSize(QSize(14, 14))
         self._queue_btn.setToolTip("Load items into FIFO Paste Queue — Win+Alt+V pastes them one field at a time")
         self._queue_btn.setCursor(Qt.PointingHandCursor)
         self._queue_btn.clicked.connect(self.trigger_queue_all)
@@ -280,8 +337,9 @@ class DumpDrawer(QFrame):
 
         self._export_btn = QPushButton("Export")
         self._export_btn.setObjectName("SecondaryBtn")
-        self._export_btn.setIcon(svg_icon("download", "#E5E5E5", 13))
-        self._export_btn.setIconSize(QSize(13, 13))
+        self._export_btn.setFixedHeight(35)
+        self._export_btn.setIcon(svg_icon("download", "#F2F2F5", 14))
+        self._export_btn.setIconSize(QSize(14, 14))
         self._export_btn.setCursor(Qt.PointingHandCursor)
         self._export_btn.clicked.connect(
             lambda: self.export_requested.emit(self._scope, self._separator, self._order)
@@ -571,59 +629,7 @@ class SettingsDrawer(QFrame):
         hl.addLayout(dhk_row)
         lay.addWidget(sec_hk)
 
-        # ── 3. GIF Search API (Optional) ──────────────────────────
-        sec_gif = self._make_section("GIF LIVE SEARCH (OPTIONAL API KEY)")
-        gl = sec_gif.layout()
-        g_hint = QLabel("Keyless live GIF search & 50 MB cache work out of the box. Optionally add your own KLIPY or GIPHY key:")
-        g_hint.setObjectName("MetaLabel")
-        g_hint.setWordWrap(True)
-        gl.addWidget(g_hint)
-
-        prov_row = QHBoxLayout()
-        prov_row.setSpacing(6)
-        self._gif_prov_combo = _ScrollSafeComboBox()
-        self._gif_prov_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self._gif_prov_combo.setMinimumContentsLength(12)
-        self._gif_prov_combo.addItem("KLIPY (Free Tenor alternative)", "klipy")
-        self._gif_prov_combo.addItem("GIPHY (Free beta key)", "giphy")
-        self._gif_prov_combo.currentIndexChanged.connect(self._on_gif_cfg_changed)
-        prov_row.addWidget(self._gif_prov_combo, 1)
-        gl.addLayout(prov_row)
-
-        self._gif_key_edit = QLineEdit()
-        self._gif_key_edit.setObjectName("DrawerInput")
-        self._gif_key_edit.setPlaceholderText("Paste KLIPY or GIPHY API key…")
-        self._gif_key_edit.setEchoMode(QLineEdit.PasswordEchoOnEdit)
-        self._gif_key_edit.editingFinished.connect(self._on_gif_cfg_changed)
-        gl.addWidget(self._gif_key_edit)
-        lay.addWidget(sec_gif)
-
-        # ── 4. Behavior ───────────────────────────────────────────
-        sec_beh = self._make_section("BEHAVIOR")
-        bl = sec_beh.layout()
-
-        self._auto_paste = ToggleSwitch(self.config.auto_paste)
-        self._auto_paste.toggled.connect(self._on_toggle_changed)
-        bl.addLayout(
-            self._toggle_row("Auto-paste on click / Enter (terminal-aware)", self._auto_paste)
-        )
-
-        self._keep_on_boot = ToggleSwitch(not self.config.clear_unpinned_on_boot)
-        self._keep_on_boot.toggled.connect(self._on_toggle_changed)
-        bl.addLayout(self._toggle_row("Keep unpinned history across reboots", self._keep_on_boot))
-
-        self._dedup = ToggleSwitch(self.config.deduplicate)
-        self._dedup.toggled.connect(self._on_toggle_changed)
-        bl.addLayout(self._toggle_row("Deduplicate & bump repeats to top", self._dedup))
-
-        self._persist_x11 = ToggleSwitch(self.config.enable_x11_persistence)
-        self._persist_x11.toggled.connect(self._on_toggle_changed)
-        bl.addLayout(
-            self._toggle_row("Keep clipboard alive when source app closes", self._persist_x11)
-        )
-        lay.addWidget(sec_beh)
-
-        # ── 5. Storage Quota & Opacity ────────────────────────────
+        # ── 3. Storage Quota & Appearance (matches 08-Storage-and-Privacy) ─
         sec_quota = self._make_section("STORAGE QUOTA & APPEARANCE")
         ql = sec_quota.layout()
 
@@ -633,7 +639,7 @@ class SettingsDrawer(QFrame):
         self._max_item_spin = _ScrollSafeDoubleSpinBox()
         self._max_item_spin.setRange(0.5, 100.0)
         self._max_item_spin.setSingleStep(1.0)
-        self._max_item_spin.setFixedWidth(82)
+        self._max_item_spin.setFixedWidth(94)
         self._max_item_spin.valueChanged.connect(self._on_quota_changed)
         row_item_mb.addWidget(self._max_item_spin)
         ql.addLayout(row_item_mb)
@@ -644,7 +650,7 @@ class SettingsDrawer(QFrame):
         self._max_cache_spin = _ScrollSafeDoubleSpinBox()
         self._max_cache_spin.setRange(5.0, 500.0)
         self._max_cache_spin.setSingleStep(10.0)
-        self._max_cache_spin.setFixedWidth(82)
+        self._max_cache_spin.setFixedWidth(94)
         self._max_cache_spin.valueChanged.connect(self._on_quota_changed)
         row_cache_mb.addWidget(self._max_cache_spin)
         ql.addLayout(row_cache_mb)
@@ -655,7 +661,7 @@ class SettingsDrawer(QFrame):
         self._max_gif_cache_spin = _ScrollSafeDoubleSpinBox()
         self._max_gif_cache_spin.setRange(10.0, 500.0)
         self._max_gif_cache_spin.setSingleStep(10.0)
-        self._max_gif_cache_spin.setFixedWidth(82)
+        self._max_gif_cache_spin.setFixedWidth(94)
         self._max_gif_cache_spin.valueChanged.connect(self._on_quota_changed)
         row_gif_mb.addWidget(self._max_gif_cache_spin)
         ql.addLayout(row_gif_mb)
@@ -674,7 +680,7 @@ class SettingsDrawer(QFrame):
         ql.addWidget(self._opacity_slider)
         lay.addWidget(sec_quota)
 
-        # ── 6. Privacy & Security Shield ──────────────────────────
+        # ── 4. Privacy & Security Shield ──────────────────────────
         sec_priv = self._make_section("PRIVACY & SECURITY SHIELD")
         pl = sec_priv.layout()
 
@@ -716,7 +722,7 @@ class SettingsDrawer(QFrame):
         self._idle_min_spin = _ScrollSafeSpinBox()
         self._idle_min_spin.setRange(1, 480)
         self._idle_min_spin.setSuffix(" m")
-        self._idle_min_spin.setFixedWidth(78)
+        self._idle_min_spin.setFixedWidth(84)
         self._idle_min_spin.valueChanged.connect(self._on_idle_mins_changed)
         idle_row.addWidget(self._idle_min_spin)
         pl.addLayout(idle_row)
@@ -726,31 +732,92 @@ class SettingsDrawer(QFrame):
         pl.addLayout(
             self._toggle_row("Clear unpinned when screen locks", self._clear_on_lock)
         )
+        lay.addWidget(sec_priv)
 
+        # ── 5. Ignored Apps inline bar (matches 09-Behavior-and-Updates) ─
+        sec_ign = QFrame()
+        sec_ign.setObjectName("SettingsSection")
+        ign_row = QHBoxLayout(sec_ign)
+        ign_row.setContentsMargins(11, 8, 11, 8)
+        ign_row.setSpacing(8)
         hint = QLabel("Ignored apps (comma-separated):")
-        hint.setObjectName("MetaLabel")
-        hint.setWordWrap(True)
-        pl.addWidget(hint)
-
+        hint.setStyleSheet("font-size: 11.5px; color: #E4E5EA;")
+        ign_row.addWidget(hint)
         self._ignored_edit = QLineEdit()
         self._ignored_edit.setObjectName("DrawerInput")
         self._ignored_edit.editingFinished.connect(self._on_ignored_changed)
-        pl.addWidget(self._ignored_edit)
-        lay.addWidget(sec_priv)
+        ign_row.addWidget(self._ignored_edit, 1)
+        lay.addWidget(sec_ign)
 
-        # ── 7. App Updates (Zero-SSH HTTPS) ───────────────────────
+        # ── 6. GIF Search API (Optional — side-by-side provider + key) ─
+        sec_gif = self._make_section("GIF LIVE SEARCH (OPTIONAL API KEY)")
+        gl = sec_gif.layout()
+        g_hint = QLabel(
+            "Keyless live GIF search & 50 MB cache work out of the box. Optionally add your own KLIPY or GIPHY key:"
+        )
+        g_hint.setObjectName("MetaLabel")
+        g_hint.setWordWrap(True)
+        gl.addWidget(g_hint)
+
+        gif_row = QHBoxLayout()
+        gif_row.setSpacing(8)
+        self._gif_prov_combo = _ScrollSafeComboBox()
+        self._gif_prov_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._gif_prov_combo.setMinimumContentsLength(10)
+        self._gif_prov_combo.addItem("KLIPY (Free Tenor alternative)", "klipy")
+        self._gif_prov_combo.addItem("GIPHY (Free beta key)", "giphy")
+        self._gif_prov_combo.currentIndexChanged.connect(self._on_gif_cfg_changed)
+        gif_row.addWidget(self._gif_prov_combo, 1)
+
+        self._gif_key_edit = QLineEdit()
+        self._gif_key_edit.setObjectName("DrawerInput")
+        self._gif_key_edit.setPlaceholderText("Optional API key…")
+        self._gif_key_edit.setEchoMode(QLineEdit.PasswordEchoOnEdit)
+        self._gif_key_edit.editingFinished.connect(self._on_gif_cfg_changed)
+        gif_row.addWidget(self._gif_key_edit, 1)
+        gl.addLayout(gif_row)
+        lay.addWidget(sec_gif)
+
+        # ── 7. Behavior ───────────────────────────────────────────
+        sec_beh = self._make_section("BEHAVIOR")
+        bl = sec_beh.layout()
+
+        self._auto_paste = ToggleSwitch(self.config.auto_paste)
+        self._auto_paste.toggled.connect(self._on_toggle_changed)
+        bl.addLayout(
+            self._toggle_row("Auto-paste on click / Enter (terminal-aware)", self._auto_paste)
+        )
+
+        self._keep_on_boot = ToggleSwitch(not self.config.clear_unpinned_on_boot)
+        self._keep_on_boot.toggled.connect(self._on_toggle_changed)
+        bl.addLayout(self._toggle_row("Keep unpinned history across reboots", self._keep_on_boot))
+
+        self._dedup = ToggleSwitch(self.config.deduplicate)
+        self._dedup.toggled.connect(self._on_toggle_changed)
+        bl.addLayout(self._toggle_row("Deduplicate & bump repeats to top", self._dedup))
+
+        self._persist_x11 = ToggleSwitch(self.config.enable_x11_persistence)
+        self._persist_x11.toggled.connect(self._on_toggle_changed)
+        bl.addLayout(
+            self._toggle_row("Keep clipboard alive when source app closes", self._persist_x11)
+        )
+        lay.addWidget(sec_beh)
+
+        # ── 8. App Updates (GitHub HTTPS) & Danger Cleanup ────────
         sec_upd = self._make_section("APP UPDATES (GITHUB HTTPS)")
         updl = sec_upd.layout()
 
+        ver_row = QHBoxLayout()
+        ver_row.setSpacing(6)
         self._upd_ver_lbl = QLabel("")
-        self._upd_ver_lbl.setObjectName("MetaLabel")
-        self._upd_ver_lbl.setWordWrap(True)
-        updl.addWidget(self._upd_ver_lbl)
+        self._upd_ver_lbl.setStyleSheet("color: #D2D3D9; font-size: 11.5px;")
+        ver_row.addWidget(self._upd_ver_lbl, 1)
 
-        self._upd_status_lbl = QLabel("Downloads directly over HTTPS — no SSH or git required.")
-        self._upd_status_lbl.setObjectName("MetaLabel")
-        self._upd_status_lbl.setWordWrap(True)
-        updl.addWidget(self._upd_status_lbl)
+        self._upd_status_lbl = QLabel("HTTPS · No SSH required")
+        self._upd_status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._upd_status_lbl.setStyleSheet("color: #8E9098; font-size: 11.5px; font-weight: 600;")
+        ver_row.addWidget(self._upd_status_lbl, 0)
+        updl.addLayout(ver_row)
 
         self._check_on_boot = ToggleSwitch(self.config.auto_check_updates_on_boot)
         self._check_on_boot.toggled.connect(self._on_toggle_changed)
@@ -761,40 +828,40 @@ class SettingsDrawer(QFrame):
         updl.addLayout(self._toggle_row("Auto-install updates automatically", self._auto_update))
 
         upd_btns = QHBoxLayout()
-        upd_btns.setSpacing(6)
+        upd_btns.setSpacing(8)
         self._check_upd_btn = QPushButton("Check for Updates")
         self._check_upd_btn.setObjectName("SecondaryBtn")
-        self._check_upd_btn.setIcon(svg_icon("refresh", "#E5E5E5", 13))
-        self._check_upd_btn.setIconSize(QSize(13, 13))
+        self._check_upd_btn.setFixedHeight(34)
         self._check_upd_btn.setCursor(Qt.PointingHandCursor)
         self._check_upd_btn.clicked.connect(self._on_check_updates_clicked)
         upd_btns.addWidget(self._check_upd_btn, 1)
 
-        self._apply_upd_btn = QPushButton("Update Now")
-        self._apply_upd_btn.setObjectName("PrimaryBtn")
-        self._apply_upd_btn.setIcon(svg_icon("download", ACCENT_TEXT, 13))
-        self._apply_upd_btn.setIconSize(QSize(13, 13))
+        self._apply_upd_btn = QPushButton("Install Update")
+        self._apply_upd_btn.setObjectName("WhiteBtn")
+        self._apply_upd_btn.setFixedHeight(34)
         self._apply_upd_btn.setCursor(Qt.PointingHandCursor)
         self._apply_upd_btn.clicked.connect(self._on_apply_update_clicked)
         upd_btns.addWidget(self._apply_upd_btn, 1)
         updl.addLayout(upd_btns)
-        lay.addWidget(sec_upd)
 
-        # ── 8. Danger Cleanup ─────────────────────────────────────
         danger_row = QHBoxLayout()
         danger_row.setSpacing(8)
         btn_unp = QPushButton("Clear Unpinned")
         btn_unp.setObjectName("DangerBtn")
+        btn_unp.setFixedHeight(34)
         btn_unp.setCursor(Qt.PointingHandCursor)
         btn_unp.clicked.connect(self.clear_unpinned_requested.emit)
         danger_row.addWidget(btn_unp, 1)
 
         self._clear_all_btn = QPushButton("Clear All History")
         self._clear_all_btn.setObjectName("DangerBtn")
+        self._clear_all_btn.setFixedHeight(34)
         self._clear_all_btn.setCursor(Qt.PointingHandCursor)
         self._clear_all_btn.clicked.connect(self._on_clear_all_clicked)
         danger_row.addWidget(self._clear_all_btn, 1)
-        lay.addLayout(danger_row)
+        updl.addLayout(danger_row)
+
+        lay.addWidget(sec_upd)
 
         lay.addStretch(1)
         scroll.setWidget(container)
@@ -1076,13 +1143,15 @@ class SettingsDrawer(QFrame):
         self._pending_remote_sha = res.remote_commit
         short = res.remote_commit[:7]
         if res.update_available:
-            self._upd_status_lbl.setStyleSheet("color: #60CDFF; font-size: 11px;")
-            self._upd_status_lbl.setText(f"Update available ({short}): {res.remote_message}")
+            self._upd_status_lbl.setStyleSheet("color: #6ACCFB; font-size: 11.5px; font-weight: 600;")
+            self._upd_status_lbl.setText("Update available")
+            self._upd_status_lbl.setToolTip(f"{short}: {res.remote_message}")
             self._apply_upd_btn.setText("Install Update")
             self.update_badge_changed.emit(True)
         else:
-            self._upd_status_lbl.setStyleSheet("color: #6CCB5F; font-size: 11px;")
-            self._upd_status_lbl.setText(f"Up to date ({short} · {res.remote_date})")
+            self._upd_status_lbl.setStyleSheet("color: #6CCB5F; font-size: 11.5px; font-weight: 600;")
+            self._upd_status_lbl.setText(f"Up to date ({short})")
+            self._upd_status_lbl.setToolTip(f"{short} · {res.remote_date}")
             self._apply_upd_btn.setText("Reinstall Latest")
             self.update_badge_changed.emit(False)
 
@@ -1132,8 +1201,27 @@ class SettingsDrawer(QFrame):
         self.clear_all_requested.emit()
 
 
+class _CodeKeywordHighlighter(QSyntaxHighlighter):
+    """Lightweight Graphite sky-cyan keyword highlighter for Edit Snippet drawer."""
+
+    _KW_RE = re.compile(
+        r"\b(?:def|return|if|elif|else|for|in|while|import|from|as|class|try|except|finally|"
+        r"with|yield|lambda|pass|break|continue|and|or|not|is|True|False|None|async|await|"
+        r"const|let|var|function|export|default|struct|enum|int|char|void|bool|float|double)\b"
+    )
+
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        self._kw_fmt = QTextCharFormat()
+        self._kw_fmt.setForeground(QColor("#6ACCFB"))
+
+    def highlightBlock(self, text: str) -> None:
+        for m in self._KW_RE.finditer(text):
+            self.setFormat(m.start(), m.end() - m.start(), self._kw_fmt)
+
+
 class EditDrawer(QFrame):
-    """Inline snippet editor for modifying copied text before saving or pasting."""
+    """Inline snippet editor matching 12-Edit-Snippet (Graphite editor + solid white Save & Paste)."""
 
     back_requested = pyqtSignal()
     save_requested = pyqtSignal(int, str, bool)
@@ -1143,30 +1231,26 @@ class EditDrawer(QFrame):
         self._item_id: int = -1
         lay = QVBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(10)
+        lay.setSpacing(12)
         lay.addLayout(_drawer_header("Edit Snippet", self.back_requested.emit))
 
         self._editor = QPlainTextEdit()
         self._editor.setObjectName("DrawerEditor")
-        self._editor.setStyleSheet(
-            'font-family: "Inconsolata", "DejaVu Sans Mono", monospace; font-size: 12px;'
-        )
+        self._highlighter = _CodeKeywordHighlighter(self._editor.document())
         lay.addWidget(self._editor, 1)
 
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        save_paste = QPushButton("Save & Paste")
-        save_paste.setObjectName("PrimaryBtn")
-        save_paste.setIcon(svg_icon("bolt", ACCENT_TEXT, 14))
-        save_paste.setIconSize(QSize(14, 14))
+        btn_row.setSpacing(10)
+        save_paste = QPushButton("Save && Paste")
+        save_paste.setObjectName("WhiteBtn")
+        save_paste.setFixedHeight(38)
         save_paste.setCursor(Qt.PointingHandCursor)
         save_paste.clicked.connect(lambda: self._emit_save(True))
-        btn_row.addWidget(save_paste, 2)
+        btn_row.addWidget(save_paste, 1)
 
         save_only = QPushButton("Save")
         save_only.setObjectName("SecondaryBtn")
-        save_only.setIcon(svg_icon("check", "#E5E5E5", 13))
-        save_only.setIconSize(QSize(13, 13))
+        save_only.setFixedHeight(38)
         save_only.setCursor(Qt.PointingHandCursor)
         save_only.clicked.connect(lambda: self._emit_save(False))
         btn_row.addWidget(save_only, 1)
@@ -1186,8 +1270,62 @@ class EditDrawer(QFrame):
             self.save_requested.emit(self._item_id, self._editor.toPlainText(), paste_after)
 
 
+class _RoundedLightbox(QWidget):
+    """Full-bleed aspect-preserving rounded image canvas matching 13-Image-Preview."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pixmap: Optional[QPixmap] = None
+        self._empty_text = ""
+
+    def set_pixmap(self, pix: Optional[QPixmap], empty_text: str = "") -> None:
+        self._pixmap = pix if (pix is not None and not pix.isNull()) else None
+        self._empty_text = empty_text
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+
+        if self._pixmap is None:
+            rect = QRectF(4, 4, max(0, self.width() - 8), max(0, self.height() - 8))
+            path = QPainterPath()
+            path.addRoundedRect(rect, 12.0, 12.0)
+            p.fillPath(path, QColor(30, 31, 34))
+            p.setPen(QColor("#8E9098"))
+            p.drawText(rect, Qt.AlignCenter, self._empty_text or "Image file missing")
+            p.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
+            p.drawPath(path)
+            p.end()
+            return
+
+        avail_w = max(40, self.width() - 4)
+        avail_h = max(40, self.height() - 12)
+        scaled = self._pixmap.scaled(
+            avail_w * 2, avail_h * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+        scaled.setDevicePixelRatio(2.0)
+        dw = scaled.width() / 2.0
+        dh = scaled.height() / 2.0
+        x = (self.width() - dw) / 2.0
+        y = (self.height() - dh) / 2.0
+        rect = QRectF(x, y, dw, dh)
+
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 12.0, 12.0)
+        p.save()
+        p.setClipPath(clip)
+        p.drawPixmap(int(round(x)), int(round(y)), scaled)
+        p.restore()
+
+        p.setPen(QPen(QColor(255, 255, 255, 62), 1.1))
+        p.drawPath(clip)
+        p.end()
+
+
 class ImagePreviewDrawer(QFrame):
-    """Inline image lightbox preview with paste/copy/save actions."""
+    """Inline image lightbox preview matching 13-Image-Preview."""
 
     back_requested = pyqtSignal()
     paste_requested = pyqtSignal(int)
@@ -1199,44 +1337,43 @@ class ImagePreviewDrawer(QFrame):
         self._item_id: int = -1
         lay = QVBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(10)
+        lay.setSpacing(12)
         lay.addLayout(_drawer_header("Image Preview", self.back_requested.emit))
 
-        self._img_lbl = QLabel()
-        self._img_lbl.setAlignment(Qt.AlignCenter)
-        self._img_lbl.setStyleSheet(
-            "background-color: #171717; "
-            "border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 8px;"
-        )
-        lay.addWidget(self._img_lbl, 1)
+        self._canvas = _RoundedLightbox()
+        lay.addWidget(self._canvas, 1)
 
         self._meta_lbl = QLabel("")
         self._meta_lbl.setObjectName("MetaLabel")
         self._meta_lbl.setAlignment(Qt.AlignCenter)
+        self._meta_lbl.setStyleSheet("color: #A2A4AC; font-size: 12px;")
         lay.addWidget(self._meta_lbl)
 
         row = QHBoxLayout()
-        row.setSpacing(7)
+        row.setSpacing(8)
         p_btn = QPushButton("Paste Image")
-        p_btn.setObjectName("PrimaryBtn")
-        p_btn.setIcon(svg_icon("bolt", ACCENT_TEXT, 14))
-        p_btn.setIconSize(QSize(14, 14))
+        p_btn.setObjectName("WhiteBtn")
+        p_btn.setFixedHeight(38)
+        p_btn.setIcon(svg_icon("clipboard", "#111113", 15))
+        p_btn.setIconSize(QSize(15, 15))
         p_btn.setCursor(Qt.PointingHandCursor)
         p_btn.clicked.connect(lambda: self.paste_requested.emit(self._item_id))
         row.addWidget(p_btn, 2)
 
         c_btn = QPushButton("Copy")
         c_btn.setObjectName("SecondaryBtn")
-        c_btn.setIcon(svg_icon("copy", "#E5E5E5", 13))
-        c_btn.setIconSize(QSize(13, 13))
+        c_btn.setFixedHeight(38)
+        c_btn.setIcon(svg_icon("copy", "#F2F2F5", 14))
+        c_btn.setIconSize(QSize(14, 14))
         c_btn.setCursor(Qt.PointingHandCursor)
         c_btn.clicked.connect(lambda: self.copy_requested.emit(self._item_id))
         row.addWidget(c_btn, 1)
 
         s_btn = QPushButton("Save")
         s_btn.setObjectName("SecondaryBtn")
-        s_btn.setIcon(svg_icon("download", "#E5E5E5", 13))
-        s_btn.setIconSize(QSize(13, 13))
+        s_btn.setFixedHeight(38)
+        s_btn.setIcon(svg_icon("download", "#F2F2F5", 14))
+        s_btn.setIconSize(QSize(14, 14))
         s_btn.setCursor(Qt.PointingHandCursor)
         s_btn.clicked.connect(lambda: self.save_image_requested.emit(self._item_id))
         row.addWidget(s_btn, 1)
@@ -1250,14 +1387,12 @@ class ImagePreviewDrawer(QFrame):
         if blob_path and blob_path.is_file():
             pix = QPixmap(str(blob_path))
             if not pix.isNull():
-                scaled = pix.scaled(360, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                self._img_lbl.setPixmap(scaled)
+                self._canvas.set_pixmap(pix)
                 return
-        self._img_lbl.setText("Image file missing")
+        self._canvas.set_pixmap(None, "Image file missing")
 
     def clear_preview(self) -> None:
         """Release full-resolution lightbox QPixmap when closing preview drawer."""
         self._item_id = -1
-        self._img_lbl.clear()
-        self._img_lbl.setPixmap(QPixmap())
+        self._canvas.set_pixmap(None, "")
         self._meta_lbl.setText("")

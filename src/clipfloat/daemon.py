@@ -131,14 +131,15 @@ class _CursorToast(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 7, 14, 7)
-        lay.setSpacing(7)
+        lay.setContentsMargins(16, 7, 16, 7)
+        lay.setSpacing(6)
         self._ico = QLabel()
+        self._ico.setVisible(False)
         lay.addWidget(self._ico)
         self._lbl = QLabel("")
         self._lbl.setStyleSheet(
-            'color: #F3F3F3; font-family: "Liberation Sans", "DejaVu Sans", sans-serif; '
-            "font-size: 12px; font-weight: 600;"
+            'color: #111113; font-family: "Inter", "Liberation Sans", "DejaVu Sans", sans-serif; '
+            "font-size: 12px; font-weight: 700;"
         )
         lay.addWidget(self._lbl)
 
@@ -147,9 +148,7 @@ class _CursorToast(QWidget):
         self._hide_timer.timeout.connect(self.hide)
 
     def show_message(self, text: str, x11: X11Bridge, ok: bool = True, duration_ms: int = 1250) -> None:
-        self._ico.setPixmap(
-            render_svg_pixmap("check" if ok else "dump", SUCCESS if ok else ACCENT, 14)
-        )
+        self._ico.setVisible(False)
         self._lbl.setText(text)
         self.adjustSize()
 
@@ -175,10 +174,11 @@ class _CursorToast(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+        radius = rect.height() / 2.0
         path = QPainterPath()
-        path.addRoundedRect(rect, 9.0, 9.0)
-        p.fillPath(path, QColor(34, 34, 34, 244))
-        p.setPen(QPen(QColor(96, 205, 255, 130), 1.1))
+        path.addRoundedRect(rect, radius, radius)
+        p.fillPath(path, QColor(244, 244, 246, 252))
+        p.setPen(QPen(QColor(255, 255, 255, 255), 1.0))
         p.drawPath(path)
         p.end()
 

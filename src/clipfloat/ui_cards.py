@@ -1,7 +1,8 @@
-"""Rich interactive clipboard card widgets for ClipFloat (Windows 11 Fluent Dark + SVG icons)."""
+"""Rich interactive clipboard card widgets for ClipFloat Graphite (Liquid Glass Dark)."""
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Optional
@@ -17,44 +18,55 @@ from PyQt5.QtWidgets import (
     QSizePolicy,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from .classifier import format_relative_time, format_size, parse_color_hex
-from .icons import svg_icon
+from .icons import render_svg_pixmap, svg_icon
 from .storage import ClipboardItem
-from .styles import ACCENT, DANGER, PIN_GOLD, SELECT_CYAN
+from .styles import DANGER, PIN_GOLD
 
 
 class ColorSwatch(QWidget):
-    """Crisp circular color swatch for CSS hex/rgb/hsl clipboard entries."""
+    """Crisp circular color swatch with subtle white glass rim."""
 
     def __init__(self, hex_color: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._color = QColor(hex_color)
-        self.setFixedSize(26, 26)
+        self.setFixedSize(30, 30)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(255, 255, 255, 110), 1.5))
+        p.setPen(QPen(QColor(255, 255, 255, 175), 1.3))
         p.setBrush(self._color)
-        p.drawEllipse(QRectF(2.0, 2.0, 22.0, 22.0))
+        p.drawEllipse(QRectF(2.0, 2.0, 26.0, 26.0))
         p.end()
 
 
 class RoundedThumb(QWidget):
-    """Smooth rounded image thumbnail preview."""
+    """Smooth full-bleed rounded image thumbnail preview."""
 
-    def __init__(self, image_path: Optional[Path], parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        image_path: Optional[Path],
+        width: int = 104,
+        height: int = 58,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setFixedSize(68, 46)
+        self.setFixedSize(width, height)
         self._pixmap: Optional[QPixmap] = None
         if image_path and image_path.is_file():
             pix = QPixmap(str(image_path))
             if not pix.isNull():
                 self._pixmap = pix.scaled(
-                    68, 46, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+                    width * 2,
+                    height * 2,
+                    Qt.KeepAspectRatioByExpanding,
+                    Qt.SmoothTransformation,
                 )
+                self._pixmap.setDevicePixelRatio(2.0)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -63,33 +75,35 @@ class RoundedThumb(QWidget):
 
         rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         clip = QPainterPath()
-        clip.addRoundedRect(rect, 6.0, 6.0)
+        clip.addRoundedRect(rect, 8.0, 8.0)
         p.setClipPath(clip)
 
         if self._pixmap:
-            x = (self.width() - self._pixmap.width()) // 2
-            y = (self.height() - self._pixmap.height()) // 2
+            pw = int(self._pixmap.width() / self._pixmap.devicePixelRatio())
+            ph = int(self._pixmap.height() / self._pixmap.devicePixelRatio())
+            x = (self.width() - pw) // 2
+            y = (self.height() - ph) // 2
             p.drawPixmap(x, y, self._pixmap)
         else:
-            p.fillRect(rect, QColor(48, 48, 48))
-            p.setPen(QColor("#9E9E9E"))
+            p.fillRect(rect, QColor(48, 49, 52))
+            p.setPen(QColor("#9E9EA6"))
             p.drawText(rect, Qt.AlignCenter, "IMG")
 
         p.setClipping(False)
-        p.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
+        p.setPen(QPen(QColor(255, 255, 255, 58), 1.0))
         p.drawPath(clip)
         p.end()
 
 
 class SelectCircle(QWidget):
-    """Minimal circular multi-select indicator."""
+    """ClipFloat Graphite monochrome check circle (solid white + dark check when selected)."""
 
     clicked = pyqtSignal()
 
     def __init__(self, checked: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._checked = checked
-        self.setFixedSize(18, 18)
+        self.setFixedSize(20, 20)
         self.setCursor(Qt.PointingHandCursor)
 
     def set_checked(self, checked: bool) -> None:
@@ -107,24 +121,41 @@ class SelectCircle(QWidget):
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(1.5, 1.5, 15.0, 15.0)
+        rect = QRectF(1.5, 1.5, 17.0, 17.0)
         if self._checked:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(SELECT_CYAN))
+            p.setBrush(QColor("#FFFFFF"))
             p.drawEllipse(rect)
-            pen = QPen(QColor("#0A1924"), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            pen = QPen(QColor("#111113"), 2.1, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
             p.setPen(pen)
-            p.drawLine(5, 9, 8, 12)
-            p.drawLine(8, 12, 13, 6)
+            p.drawLine(6, 10, 9, 13)
+            p.drawLine(9, 13, 14, 7)
         else:
-            p.setPen(QPen(QColor(170, 170, 170, 150), 1.5))
-            p.setBrush(QColor(24, 24, 24, 90))
+            p.setPen(QPen(QColor(255, 255, 255, 175), 1.4))
+            p.setBrush(Qt.NoBrush)
             p.drawEllipse(rect)
         p.end()
 
 
+class _DangerMenuRow(QPushButton):
+    """Styled coral-red Delete row inside Graphite rounded QMenu."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("  Delete", parent)
+        self.setIcon(svg_icon("trash", DANGER, 14))
+        self.setIconSize(QSize(14, 14))
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setStyleSheet(
+            "QPushButton { background: transparent; border: none; border-radius: 7px; "
+            "color: #FF8E85; font-size: 12px; font-weight: 400; text-align: left; "
+            "padding: 6px 14px 6px 7px; }"
+            "QPushButton:hover { background-color: rgba(255, 126, 117, 0.18); color: #FFB4AE; }"
+        )
+
+
 class ClipboardCard(QFrame):
-    """A single rich card inside ClipFloat's scrollable history list."""
+    """A single frosted Liquid-Graphite card inside ClipFloat's scrollable history list."""
 
     paste_requested = pyqtSignal(int)
     copy_requested = pyqtSignal(int)
@@ -167,62 +198,120 @@ class ClipboardCard(QFrame):
 
     def _build_ui(self, quick_index: Optional[int]) -> None:
         root = QHBoxLayout(self)
-        root.setContentsMargins(8, 10, 10, 10)
+        root.setContentsMargins(10, 9, 10, 9)
         root.setSpacing(9)
 
-        # Fluent 3px vertical pill indicator on left edge
+        # Crisp pure-white 3px vertical pill on highlighted card (hidden during multi-select)
         self._accent_bar = QFrame()
         self._accent_bar.setFixedWidth(3)
         self._accent_bar.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         root.addWidget(self._accent_bar)
         self._update_accent_bar()
 
-        # Multi-select indicator
+        # Monochrome check circle for multi-select mode
         self._select_circle = SelectCircle(self._multi_selected)
         self._select_circle.clicked.connect(lambda: self.select_toggled.emit(self.item.id))
         self._select_circle.setVisible(self._selection_mode or self._multi_selected)
         root.addWidget(self._select_circle, 0, Qt.AlignVCenter)
 
-        # Center content column
-        content_col = QVBoxLayout()
-        content_col.setContentsMargins(0, 0, 0, 0)
-        content_col.setSpacing(5)
+        # Prepare right-side status/action widgets first so they sit cleanly on the header row
+        self._pinned_indicator = QLabel()
+        self._pinned_indicator.setPixmap(render_svg_pixmap("pin_filled", "#F4F4F6", 15))
+        self._pinned_indicator.setVisible(self.item.pinned)
 
-        top_row = QHBoxLayout()
-        top_row.setContentsMargins(0, 0, 0, 0)
-        top_row.setSpacing(7)
+        self._index_lbl = QLabel(str(quick_index) if quick_index is not None else "")
+        self._index_lbl.setObjectName("IndexBadge")
+        self._index_lbl.setAlignment(Qt.AlignCenter)
+        self._index_lbl.setVisible((quick_index is not None) and not self.item.pinned)
+
+        self._img_eye_btn: Optional[QPushButton] = None
+        if self.item.item_type == "image":
+            self._img_eye_btn = self._make_action_btn("eye", "#F2F2F5", "Preview full image")
+            self._img_eye_btn.clicked.connect(lambda: self.preview_requested.emit(self.item.id))
+
+        self._actions_box = QWidget()
+        act_lay = QHBoxLayout(self._actions_box)
+        act_lay.setContentsMargins(0, 0, 0, 0)
+        act_lay.setSpacing(4)
+
+        pin_icon_name = "pin_filled" if self.item.pinned else "pin"
+        pin_color = PIN_GOLD if self.item.pinned else "#F2F2F5"
+        self._pin_btn = self._make_action_btn(pin_icon_name, pin_color, "Pin / Unpin (Ctrl+P)")
+        self._pin_btn.setProperty("pinned", "true" if self.item.pinned else "false")
+        self._pin_btn.clicked.connect(lambda: self.pin_requested.emit(self.item.id))
+        act_lay.addWidget(self._pin_btn)
+
+        copy_btn = self._make_action_btn("copy", "#F2F2F5", "Copy only (Shift+Enter)")
+        copy_btn.clicked.connect(lambda: self.copy_requested.emit(self.item.id))
+        act_lay.addWidget(copy_btn)
 
         if self.item.item_type == "image":
-            thumb = RoundedThumb(self.blob_path)
-            top_row.addWidget(thumb, 0, Qt.AlignTop)
-            info_col = QVBoxLayout()
-            info_col.setContentsMargins(0, 2, 0, 0)
-            info_col.setSpacing(3)
+            prev_btn = self._make_action_btn("eye", "#F2F2F5", "Preview full image")
+            prev_btn.clicked.connect(lambda: self.preview_requested.emit(self.item.id))
+            act_lay.addWidget(prev_btn)
+        else:
+            edit_btn = self._make_action_btn("edit", "#F2F2F5", "Edit snippet")
+            edit_btn.clicked.connect(lambda: self.edit_requested.emit(self.item.id))
+            act_lay.addWidget(edit_btn)
+
+        if self.item.item_type == "url":
+            open_btn = self._make_action_btn("external_link", "#7ED4FF", "Open link in browser")
+            open_btn.clicked.connect(self._open_url)
+            act_lay.addWidget(open_btn)
+
+        del_btn = self._make_action_btn("trash", "#F2F2F5", "Delete (Del)")
+        del_btn.setProperty("danger", "true")
+        del_btn.clicked.connect(lambda: self.delete_requested.emit(self.item.id))
+        act_lay.addWidget(del_btn)
+
+        # Center content column — header badges + actions on top row, full-width preview below!
+        content_col = QVBoxLayout()
+        content_col.setContentsMargins(0, 0, 0, 0)
+        content_col.setSpacing(4)
+
+        def _add_right_controls(target_row: QHBoxLayout) -> None:
+            target_row.addWidget(self._pinned_indicator, 0, Qt.AlignTop | Qt.AlignRight)
+            target_row.addWidget(self._index_lbl, 0, Qt.AlignTop | Qt.AlignRight)
+            target_row.addWidget(self._actions_box, 0, Qt.AlignTop | Qt.AlignRight)
+
+        if self.item.item_type == "image":
             badges_row = QHBoxLayout()
             badges_row.setContentsMargins(0, 0, 0, 0)
-            badges_row.setSpacing(5)
-            badge = QLabel("IMAGE")
-            badge.setObjectName("TypeBadge")
-            badge.setProperty("kind", "image")
-            badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-            badges_row.addWidget(badge)
+            badges_row.setSpacing(6)
             if self.item.label:
                 lbl_badge = QLabel(self.item.label)
                 lbl_badge.setObjectName("TypeBadge")
                 lbl_badge.setProperty("kind", "label")
                 lbl_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
                 badges_row.addWidget(lbl_badge)
+            badge = QLabel("IMAGE")
+            badge.setObjectName("TypeBadge")
+            badge.setProperty("kind", "image")
+            badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+            badges_row.addWidget(badge)
             badges_row.addStretch(1)
-            info_col.addLayout(badges_row)
+            _add_right_controls(badges_row)
+            content_col.addLayout(badges_row)
+
+            body_row = QHBoxLayout()
+            body_row.setContentsMargins(0, 2, 0, 0)
+            body_row.setSpacing(10)
+            thumb = RoundedThumb(self.blob_path)
+            body_row.addWidget(thumb, 0, Qt.AlignVCenter)
             dim_lbl = QLabel(
                 f"{self.item.image_width} × {self.item.image_height}  ·  {format_size(self.item.size_bytes)}"
             )
             dim_lbl.setMinimumWidth(0)
-            dim_lbl.setStyleSheet("color: #EAEAEA; font-weight: 500; font-size: 12px;")
-            info_col.addWidget(dim_lbl)
-            top_row.addLayout(info_col, 1)
+            dim_lbl.setStyleSheet("color: #EAEBEF; font-weight: 500; font-size: 12px;")
+            body_row.addWidget(dim_lbl, 1, Qt.AlignVCenter)
+            if self._img_eye_btn is not None:
+                body_row.addWidget(self._img_eye_btn, 0, Qt.AlignVCenter | Qt.AlignRight)
+            content_col.addLayout(body_row)
 
         elif self.item.item_type == "color":
+            top_row = QHBoxLayout()
+            top_row.setContentsMargins(0, 0, 0, 0)
+            top_row.setSpacing(10)
             parsed_hex = parse_color_hex(self.item.text_content or self.item.preview_text) or "#FFFFFF"
             swatch = ColorSwatch(parsed_hex)
             top_row.addWidget(swatch, 0, Qt.AlignVCenter)
@@ -237,115 +326,118 @@ class ClipboardCard(QFrame):
                 col_box.addWidget(lbl_badge)
             title = QLabel((self.item.text_content or self.item.preview_text).strip())
             title.setStyleSheet(
-                'font-family: "Inconsolata", "DejaVu Sans Mono", monospace; '
-                "font-size: 13px; font-weight: 600; color: #F5F5F5;"
+                'font-family: "Inter", "Liberation Sans", sans-serif; '
+                "font-size: 13px; font-weight: 700; color: #F5F5F7;"
             )
             col_box.addWidget(title)
             sub = QLabel(f"Color · {parsed_hex}")
             sub.setObjectName("MetaLabel")
             col_box.addWidget(sub)
             top_row.addLayout(col_box, 1)
+            _add_right_controls(top_row)
+            content_col.addLayout(top_row)
+
+        elif self.item.item_type == "file":
+            badges_row = QHBoxLayout()
+            badges_row.setContentsMargins(0, 0, 0, 0)
+            badges_row.setSpacing(6)
+            if self.item.label:
+                lbl_badge = QLabel(self.item.label)
+                lbl_badge.setObjectName("TypeBadge")
+                lbl_badge.setProperty("kind", "label")
+                lbl_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                badges_row.addWidget(lbl_badge)
+            badge = QLabel("FILE")
+            badge.setObjectName("TypeBadge")
+            badge.setProperty("kind", "file")
+            badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+            badges_row.addWidget(badge)
+            badges_row.addStretch(1)
+            _add_right_controls(badges_row)
+            content_col.addLayout(badges_row)
+
+            frow = QHBoxLayout()
+            frow.setContentsMargins(0, 2, 0, 0)
+            frow.setSpacing(9)
+            fico = QLabel()
+            fico.setPixmap(render_svg_pixmap("file_doc", "#E4E4E8", 24))
+            frow.addWidget(fico, 0, Qt.AlignVCenter)
+
+            raw_lines = [ln.strip() for ln in (self.item.preview_text or "").splitlines() if ln.strip()]
+            first_name = os.path.basename(raw_lines[0]) if raw_lines else (self.item.preview_text or "File")
+            if len(raw_lines) > 1:
+                first_name = f"{first_name} (+{len(raw_lines) - 1})"
+            finfo = QVBoxLayout()
+            finfo.setContentsMargins(0, 0, 0, 0)
+            finfo.setSpacing(2)
+            fn_lbl = QLabel(first_name)
+            fn_lbl.setStyleSheet("color: #F4F4F6; font-size: 13px; font-weight: 700;")
+            fn_lbl.setMinimumWidth(0)
+            finfo.addWidget(fn_lbl)
+            fmeta = [format_size(self.item.size_bytes), format_relative_time(self.item.updated_at, time.time())]
+            if self.item.source_app:
+                fmeta.append(self.item.source_app.split()[0][:18])
+            fm_lbl = QLabel("  ·  ".join(fmeta))
+            fm_lbl.setObjectName("MetaLabel")
+            fm_lbl.setMinimumWidth(0)
+            finfo.addWidget(fm_lbl)
+            frow.addLayout(finfo, 1)
+            content_col.addLayout(frow)
 
         else:
-            text_col = QVBoxLayout()
-            text_col.setContentsMargins(0, 0, 0, 0)
-            text_col.setSpacing(3)
-
-            if self.item.item_type in ("code", "url", "file") or self.item.label:
+            has_badges = self.item.item_type in ("code", "url") or bool(self.item.label)
+            if has_badges:
                 badges_row = QHBoxLayout()
                 badges_row.setContentsMargins(0, 0, 0, 0)
-                badges_row.setSpacing(5)
+                badges_row.setSpacing(6)
                 if self.item.label:
                     lbl_badge = QLabel(self.item.label)
                     lbl_badge.setObjectName("TypeBadge")
                     lbl_badge.setProperty("kind", "label")
                     lbl_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
                     badges_row.addWidget(lbl_badge)
-                if self.item.item_type in ("code", "url", "file"):
-                    badge_map = {"code": "CODE", "url": "LINK", "file": "FILE"}
+                if self.item.item_type in ("code", "url"):
+                    badge_map = {"code": "CODE", "url": "LINK"}
                     badge = QLabel(badge_map[self.item.item_type])
                     badge.setObjectName("TypeBadge")
                     badge.setProperty("kind", self.item.item_type)
                     badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
                     badges_row.addWidget(badge)
                 badges_row.addStretch(1)
-                text_col.addLayout(badges_row)
+                _add_right_controls(badges_row)
+                content_col.addLayout(badges_row)
 
             preview = QLabel(self.item.preview_text or "")
             preview.setWordWrap(True)
             preview.setMinimumWidth(0)
             preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             preview.setTextFormat(Qt.PlainText)
-            preview.setMaximumHeight(58)
+            preview.setMaximumHeight(54)
             if self.item.item_type == "code":
                 preview.setStyleSheet(
-                    'font-family: "Inconsolata", "DejaVu Sans Mono", "Liberation Mono", monospace; '
-                    "font-size: 12px; color: #E4E4E4;"
+                    'font-family: "JetBrains Mono", "Inconsolata", "DejaVu Sans Mono", "Liberation Mono", monospace; '
+                    "font-size: 11.5px; color: #F2F2F5;"
                 )
             elif self.item.item_type == "url":
-                preview.setStyleSheet("color: #7AD6FF; font-size: 12px;")
+                preview.setStyleSheet("color: #7ED4FF; font-size: 12.5px;")
             else:
-                preview.setStyleSheet("color: #F3F3F3; font-size: 13px;")
-            text_col.addWidget(preview)
-            top_row.addLayout(text_col, 1)
+                preview.setStyleSheet("color: #F4F4F6; font-size: 13px;")
 
-        # Right side: quick index badge OR crisp vector SVG hover buttons
-        right_col = QVBoxLayout()
-        right_col.setContentsMargins(0, 0, 0, 0)
-        right_col.setSpacing(2)
-        right_col.setAlignment(Qt.AlignTop | Qt.AlignRight)
+            if has_badges:
+                content_col.addWidget(preview)
+            else:
+                plain_row = QHBoxLayout()
+                plain_row.setContentsMargins(0, 0, 0, 0)
+                plain_row.setSpacing(8)
+                plain_row.addWidget(preview, 1)
+                _add_right_controls(plain_row)
+                content_col.addLayout(plain_row)
 
-        self._index_lbl = QLabel(str(quick_index) if quick_index is not None else "")
-        self._index_lbl.setObjectName("IndexBadge")
-        self._index_lbl.setAlignment(Qt.AlignCenter)
-        self._index_lbl.setVisible(quick_index is not None)
-        right_col.addWidget(self._index_lbl, 0, Qt.AlignRight)
-
-        self._actions_box = QWidget()
-        act_lay = QHBoxLayout(self._actions_box)
-        act_lay.setContentsMargins(0, 0, 0, 0)
-        act_lay.setSpacing(3)
-
-        pin_icon_name = "pin_filled" if self.item.pinned else "pin"
-        pin_color = PIN_GOLD if self.item.pinned else "#D4D4D4"
-        self._pin_btn = self._make_action_btn(pin_icon_name, pin_color, "Pin / Unpin (Ctrl+P)")
-        self._pin_btn.setProperty("pinned", "true" if self.item.pinned else "false")
-        self._pin_btn.clicked.connect(lambda: self.pin_requested.emit(self.item.id))
-        act_lay.addWidget(self._pin_btn)
-
-        copy_btn = self._make_action_btn("copy", "#D4D4D4", "Copy only (Shift+Enter)")
-        copy_btn.clicked.connect(lambda: self.copy_requested.emit(self.item.id))
-        act_lay.addWidget(copy_btn)
-
-        if self.item.item_type == "image":
-            prev_btn = self._make_action_btn("eye", "#D4D4D4", "Preview full image")
-            prev_btn.clicked.connect(lambda: self.preview_requested.emit(self.item.id))
-            act_lay.addWidget(prev_btn)
-        else:
-            edit_btn = self._make_action_btn("edit", "#D4D4D4", "Edit snippet")
-            edit_btn.clicked.connect(lambda: self.edit_requested.emit(self.item.id))
-            act_lay.addWidget(edit_btn)
-
-        if self.item.item_type == "url":
-            open_btn = self._make_action_btn("external_link", "#7AD6FF", "Open link in browser")
-            open_btn.clicked.connect(self._open_url)
-            act_lay.addWidget(open_btn)
-
-        del_btn = self._make_action_btn("trash", "#D4D4D4", "Delete (Del)")
-        del_btn.setProperty("danger", "true")
-        del_btn.clicked.connect(lambda: self.delete_requested.emit(self.item.id))
-        act_lay.addWidget(del_btn)
-
-        right_col.addWidget(self._actions_box, 0, Qt.AlignRight)
-        top_row.addLayout(right_col, 0)
-
-        content_col.addLayout(top_row)
-
-        # Metadata footer line inside card (uses precomputed char/line counts for lightweight RAM)
-        meta_parts = []
-        if self.item.pinned:
-            meta_parts.append("Pinned")
-        if self.item.item_type != "image":
+        # Metadata footer line inside card (omitted for FILE and IMAGE which show it inline)
+        if self.item.item_type not in ("file", "image"):
+            meta_parts = []
+            if self.item.pinned:
+                meta_parts.append("Pinned")
             char_cnt = self.item.char_count or (len(self.item.text_content) if self.item.text_content else 0)
             line_cnt = self.item.line_count or (
                 (self.item.text_content.count("\n") + 1) if self.item.text_content else 1
@@ -355,16 +447,16 @@ class ClipboardCard(QFrame):
                     meta_parts.append(f"{char_cnt:,} chars · {line_cnt} lines")
                 else:
                     meta_parts.append(f"{char_cnt:,} chars")
-        meta_parts.append(format_relative_time(self.item.updated_at, time.time()))
-        if self.item.source_app:
-            short_app = self.item.source_app.split()[0][:18]
-            meta_parts.append(short_app)
+            meta_parts.append(format_relative_time(self.item.updated_at, time.time()))
+            if self.item.source_app:
+                short_app = self.item.source_app.split()[0][:18]
+                meta_parts.append(short_app)
 
-        meta_lbl = QLabel("  ·  ".join(meta_parts))
-        meta_lbl.setObjectName("MetaLabel")
-        meta_lbl.setMinimumWidth(0)
-        meta_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        content_col.addWidget(meta_lbl)
+            meta_lbl = QLabel("  ·  ".join(meta_parts))
+            meta_lbl.setObjectName("MetaLabel")
+            meta_lbl.setMinimumWidth(0)
+            meta_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            content_col.addWidget(meta_lbl)
 
         root.addLayout(content_col, 1)
 
@@ -384,21 +476,30 @@ class ClipboardCard(QFrame):
             QDesktopServices.openUrl(QUrl(self.item.text_content.strip()))
 
     def _update_accent_bar(self) -> None:
-        if self._multi_selected:
-            color = SELECT_CYAN
-        elif self.item.pinned:
-            color = PIN_GOLD
-        elif self._highlighted:
-            color = ACCENT
-        else:
-            color = "transparent"
+        if self._selection_mode or self._multi_selected:
+            self._accent_bar.setVisible(False)
+            return
+        self._accent_bar.setVisible(self._highlighted)
+        color = "#F5F5F7" if self._highlighted else "transparent"
         self._accent_bar.setStyleSheet(f"background-color: {color}; border-radius: 1.5px;")
 
     def _sync_action_visibility(self) -> None:
+        if self._selection_mode:
+            self._actions_box.setVisible(False)
+            if self._img_eye_btn is not None:
+                self._img_eye_btn.setVisible(True)
+            self._pinned_indicator.setVisible(self.item.pinned)
+            if self._index_lbl.text():
+                self._index_lbl.setVisible(not self.item.pinned and self._img_eye_btn is None)
+            return
+
         show_actions = self._hovered or self._highlighted
         self._actions_box.setVisible(show_actions)
+        if self._img_eye_btn is not None:
+            self._img_eye_btn.setVisible(not show_actions)
+        self._pinned_indicator.setVisible(self.item.pinned and not show_actions)
         if self._index_lbl.text():
-            self._index_lbl.setVisible(not show_actions)
+            self._index_lbl.setVisible(not show_actions and not self.item.pinned)
 
     def set_highlighted(self, highlighted: bool) -> None:
         if self._highlighted == highlighted:
@@ -419,6 +520,7 @@ class ClipboardCard(QFrame):
         self.style().unpolish(self)
         self.style().polish(self)
         self._update_accent_bar()
+        self._sync_action_visibility()
 
     def enterEvent(self, event) -> None:
         self._hovered = True
@@ -444,14 +546,22 @@ class ClipboardCard(QFrame):
             return
         super().mouseReleaseEvent(event)
 
-    def contextMenuEvent(self, event) -> None:
+    def build_context_menu(self) -> tuple[QMenu, dict]:
+        """Build a frosted rounded Liquid-Graphite context menu matching 10-Context-Menu."""
         menu = QMenu(self)
-        act_paste = menu.addAction(svg_icon("bolt", ACCENT, 14), "Paste now")
-        act_copy = menu.addAction(svg_icon("copy", "#E5E5E5", 14), "Copy only")
+        menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        menu.setAttribute(Qt.WA_TranslucentBackground, True)
 
-        transform_actions = {}
+        refs: dict = {"transforms": {}}
+        refs["paste"] = menu.addAction(svg_icon("clipboard", "#F2F2F5", 14), "Paste now")
+        refs["copy"] = menu.addAction(svg_icon("copy", "#F2F2F5", 14), "Copy only")
+
         if self.item.item_type != "image":
-            t_menu = menu.addMenu(svg_icon("edit", ACCENT, 14), "Transform & Paste")
+            t_menu = menu.addMenu(svg_icon("transform", "#F2F2F5", 14), "Transform && Paste")
+            t_menu.setWindowFlags(
+                t_menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
+            )
+            t_menu.setAttribute(Qt.WA_TranslucentBackground, True)
             for mode, lbl in (
                 ("strip_single_line", "Single line (strip newlines)"),
                 ("strip_trim", "Trim whitespace"),
@@ -465,51 +575,58 @@ class ClipboardCard(QFrame):
                 ("lower", "lowercase"),
             ):
                 act_t = t_menu.addAction(lbl)
-                transform_actions[act_t] = mode
+                refs["transforms"][act_t] = mode
+            refs["t_menu"] = t_menu
 
         menu.addSeparator()
-        act_pin = menu.addAction(
-            svg_icon("pin_filled" if self.item.pinned else "pin", PIN_GOLD if self.item.pinned else "#E5E5E5", 14),
+        refs["pin"] = menu.addAction(
+            svg_icon("pin_filled" if self.item.pinned else "pin", "#F2F2F5", 14),
             "Unpin" if self.item.pinned else "Pin item",
         )
-        act_label = menu.addAction(
-            svg_icon("star" if not self.item.label else "star_filled", PIN_GOLD, 14),
+        refs["label"] = menu.addAction(
+            svg_icon("tag", "#F2F2F5", 14),
             f"Edit Label ({self.item.label})…" if self.item.label else "Set Alias / Label…",
         )
-        act_sel = menu.addAction(
-            svg_icon("check", SELECT_CYAN if self._multi_selected else "#E5E5E5", 14),
+        refs["select"] = menu.addAction(
+            svg_icon("dump", "#F2F2F5", 14),
             "Unselect" if self._multi_selected else "Select for batch / queue",
         )
-        act_edit = None
-        act_prev = None
-        act_url = None
         if self.item.item_type == "image":
-            act_prev = menu.addAction(svg_icon("eye", "#E5E5E5", 14), "Preview image")
+            refs["preview"] = menu.addAction(svg_icon("eye", "#F2F2F5", 14), "Preview image")
         else:
-            act_edit = menu.addAction(svg_icon("edit", "#E5E5E5", 14), "Edit snippet")
+            refs["edit"] = menu.addAction(svg_icon("edit", "#F2F2F5", 14), "Edit snippet")
         if self.item.item_type == "url":
-            act_url = menu.addAction(svg_icon("external_link", ACCENT, 14), "Open in browser")
+            refs["open_url"] = menu.addAction(
+                svg_icon("external_link", "#F2F2F5", 14), "Open in browser"
+            )
         menu.addSeparator()
-        act_del = menu.addAction(svg_icon("trash", DANGER, 14), "Delete")
 
+        del_wa = QWidgetAction(menu)
+        del_btn = _DangerMenuRow(menu)
+        del_btn.clicked.connect(lambda: (menu.close(), self.delete_requested.emit(self.item.id)))
+        del_wa.setDefaultWidget(del_btn)
+        menu.addAction(del_wa)
+        refs["delete_wa"] = del_wa
+        return menu, refs
+
+    def contextMenuEvent(self, event) -> None:
+        menu, refs = self.build_context_menu()
         chosen = menu.exec_(event.globalPos())
-        if chosen in transform_actions:
-            self.transform_paste_requested.emit(self.item.id, transform_actions[chosen])
-        elif chosen == act_paste:
+        if chosen in refs["transforms"]:
+            self.transform_paste_requested.emit(self.item.id, refs["transforms"][chosen])
+        elif chosen == refs.get("paste"):
             self.paste_requested.emit(self.item.id)
-        elif chosen == act_copy:
+        elif chosen == refs.get("copy"):
             self.copy_requested.emit(self.item.id)
-        elif chosen == act_pin:
+        elif chosen == refs.get("pin"):
             self.pin_requested.emit(self.item.id)
-        elif chosen == act_label:
+        elif chosen == refs.get("label"):
             self.label_requested.emit(self.item.id)
-        elif chosen == act_sel:
+        elif chosen == refs.get("select"):
             self.select_toggled.emit(self.item.id)
-        elif act_edit and chosen == act_edit:
+        elif chosen and chosen == refs.get("edit"):
             self.edit_requested.emit(self.item.id)
-        elif act_prev and chosen == act_prev:
+        elif chosen and chosen == refs.get("preview"):
             self.preview_requested.emit(self.item.id)
-        elif act_url and chosen == act_url:
+        elif chosen and chosen == refs.get("open_url"):
             self._open_url()
-        elif chosen == act_del:
-            self.delete_requested.emit(self.item.id)

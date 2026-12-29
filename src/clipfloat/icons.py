@@ -31,11 +31,11 @@ _SVG_PATHS: Dict[str, str] = {
         '<line x1="15.2" y1="12" x2="17.6" y2="12"/>'
     ),
     "kaomoji": (
-        '<path d="M5.5 6.5c-1.8 2.2-1.8 8.8 0 11"/>'
-        '<path d="M18.5 6.5c1.8 2.2 1.8 8.8 0 11"/>'
-        '<circle cx="9.3" cy="10.2" r="0.9" fill="{color}" stroke="none"/>'
-        '<path d="M13.5 10.2h2.2"/>'
-        '<path d="M9.6 14.2c1.1 1.1 3.7 1.1 4.8 0"/>'
+        '<path d="M5.2 6.8c-1.8 2.4-1.8 8.0 0 10.4"/>'
+        '<path d="M18.8 6.8c1.8 2.4 1.8 8.0 0 10.4"/>'
+        '<circle cx="9.2" cy="11.2" r="1.05" fill="{color}" stroke="none"/>'
+        '<circle cx="14.8" cy="11.2" r="1.05" fill="{color}" stroke="none"/>'
+        '<path d="M10.4 13.8c.9 1.0 2.3 1.0 3.2 0"/>'
     ),
     "symbols": (
         '<path d="M4.5 18.5h4.2l-1.4-2.5A6.5 6.5 0 1 1 16.7 16l-1.4 2.5h4.2"/>'
@@ -53,7 +53,21 @@ _SVG_PATHS: Dict[str, str] = {
         '<rect x="14" y="4.5" width="4" height="15" rx="1.2"/>'
     ),
     "play": (
-        '<path d="M7 4.8l12 7.2-12 7.2V4.8z"/>'
+        '<path fill="{color}" stroke="{color}" d="M7.5 5.2l11 6.8-11 6.8V5.2z"/>'
+    ),
+    "tag": (
+        '<path d="M20.2 13.2l-6.8 6.8a1.8 1.8 0 0 1-2.5 0L3.8 12.9V4.8h8.1l8.3 8.4z"/>'
+        '<circle cx="8.2" cy="8.8" r="1.1" fill="{color}" stroke="none"/>'
+    ),
+    "transform": (
+        '<path d="M16.5 6.5l3.5 3.5-3.5 3.5"/>'
+        '<line x1="4" y1="10" x2="20" y2="10"/>'
+        '<path d="M7.5 17.5L4 14l3.5-3.5"/>'
+        '<line x1="20" y1="14" x2="4" y2="14"/>'
+    ),
+    "file_doc": (
+        '<path d="M14 3.5H6.8A1.8 1.8 0 0 0 5 5.3v13.4a1.8 1.8 0 0 0 1.8 1.8h10.4a1.8 1.8 0 0 0 1.8-1.8V8.5L14 3.5z"/>'
+        '<polyline points="14 3.5 14 8.5 19 8.5"/>'
     ),
     "settings": (
         '<circle cx="12" cy="12" r="3"/>'

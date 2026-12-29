@@ -100,21 +100,21 @@ class HorizontalPillBar(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(32)
+        self.setFixedHeight(34)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(2)
+        outer.setSpacing(4)
 
         arrow_qss = (
-            "QPushButton { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); "
-            "border-radius: 5px; color: #A4A7B3; font-size: 13px; font-weight: 700; padding: 0px; }"
-            "QPushButton:hover { background: rgba(96,205,255,0.16); color: #FFFFFF; border-color: rgba(96,205,255,0.45); }"
+            "QPushButton { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.18); "
+            "border-radius: 9px; color: #DCDCE0; font-size: 13px; font-weight: 700; padding: 0px; }"
+            "QPushButton:hover { background: rgba(255,255,255,0.14); color: #FFFFFF; border-color: rgba(255,255,255,0.34); }"
         )
 
         self._left_btn = QPushButton("‹")
-        self._left_btn.setFixedSize(18, 24)
+        self._left_btn.setFixedSize(22, 26)
         self._left_btn.setCursor(Qt.PointingHandCursor)
         self._left_btn.setFocusPolicy(Qt.NoFocus)
         self._left_btn.setStyleSheet(arrow_qss)
@@ -124,7 +124,7 @@ class HorizontalPillBar(QWidget):
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
-        self._scroll.setFixedHeight(32)
+        self._scroll.setFixedHeight(34)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFrameShape(QFrame.NoFrame)
@@ -134,14 +134,14 @@ class HorizontalPillBar(QWidget):
 
         self._inner = QWidget()
         self._lay = QHBoxLayout(self._inner)
-        self._lay.setContentsMargins(0, 2, 0, 2)
-        self._lay.setSpacing(4)
+        self._lay.setContentsMargins(0, 3, 0, 3)
+        self._lay.setSpacing(5)
         self._lay.addStretch(1)
         self._scroll.setWidget(self._inner)
         outer.addWidget(self._scroll, 1)
 
         self._right_btn = QPushButton("›")
-        self._right_btn.setFixedSize(18, 24)
+        self._right_btn.setFixedSize(22, 26)
         self._right_btn.setCursor(Qt.PointingHandCursor)
         self._right_btn.setFocusPolicy(Qt.NoFocus)
         self._right_btn.setStyleSheet(arrow_qss)
@@ -559,12 +559,12 @@ class _ModernGifTile(QWidget):
 
         rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
         clip = QPainterPath()
-        clip.addRoundedRect(rect, 10.0, 10.0)
+        clip.addRoundedRect(rect, 11.0, 11.0)
 
         p.save()
         p.setClipPath(clip)
 
-        p.fillRect(rect, QColor("#25252B"))
+        p.fillRect(rect, QColor("#252629"))
 
         pix = self._movie.currentPixmap() if self._movie else QPixmap()
         if not pix.isNull():
@@ -577,18 +577,18 @@ class _ModernGifTile(QWidget):
             sx = (scaled.width() - self.width()) // 2
             sy = (scaled.height() - self.height()) // 2
             p.drawPixmap(0, 0, scaled, sx, sy, self.width(), self.height())
-        else:
-            p.setPen(QColor("#858892"))
+        elif not (self._hovered or self._kb_focused):
+            p.setPen(QColor("#8E9098"))
             font = QFont(p.font())
             font.setPixelSize(11)
             p.setFont(font)
             p.drawText(rect, Qt.AlignCenter, self.entry.title[:18])
 
         if self._hovered or self._kb_focused:
-            scrim_h = 40.0
+            scrim_h = 42.0
             scrim = QLinearGradient(0, self.height() - scrim_h, 0, self.height())
             scrim.setColorAt(0.0, QColor(12, 12, 16, 0))
-            scrim.setColorAt(1.0, QColor(10, 10, 14, 225))
+            scrim.setColorAt(1.0, QColor(10, 10, 14, 228))
             p.fillRect(QRectF(0.0, self.height() - scrim_h, self.width(), scrim_h), scrim)
 
             p.setPen(QColor("#F8FAFC"))
@@ -596,18 +596,18 @@ class _ModernGifTile(QWidget):
             font.setPixelSize(11)
             font.setWeight(QFont.DemiBold)
             p.setFont(font)
-            text_rect = QRectF(9.0, self.height() - 23.0, self.width() - 18.0, 18.0)
+            text_rect = QRectF(9.0, self.height() - 24.0, self.width() - 18.0, 18.0)
             p.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, self.entry.title[:22])
 
-        if self._is_fav or self._hovered:
+        if self._is_fav or self._hovered or self._kb_focused:
             sr = self._star_rect()
-            bg_alpha = 210 if self._star_hovered else 165
-            p.setPen(QPen(QColor(255, 255, 255, 48), 1.0))
-            p.setBrush(QColor(18, 18, 22, bg_alpha))
+            bg_alpha = 215 if self._star_hovered else 170
+            p.setPen(QPen(QColor(255, 255, 255, 62), 1.0))
+            p.setBrush(QColor(20, 21, 24, bg_alpha))
             p.drawEllipse(sr)
 
             icon_name = "star_filled" if self._is_fav else "star"
-            icon_color = PIN_GOLD if self._is_fav else "#F1F5F9"
+            icon_color = PIN_GOLD if self._is_fav else "#F4F4F6"
             spix = render_svg_pixmap(icon_name, icon_color, 13)
             ix = int(sr.center().x() - 6.5)
             iy = int(sr.center().y() - 6.5)
@@ -616,9 +616,9 @@ class _ModernGifTile(QWidget):
         p.restore()
 
         if self._hovered or self._kb_focused:
-            p.setPen(QPen(QColor(ACCENT), 1.6))
+            p.setPen(QPen(QColor(ACCENT), 2.0))
         else:
-            p.setPen(QPen(QColor(255, 255, 255, 24), 1.0))
+            p.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
         p.drawPath(clip)
         p.end()
 
@@ -711,7 +711,9 @@ class GifTab(QWidget):
         top.addWidget(self._clear_hist_btn)
 
         self._paste_mode_btn = QPushButton("URL")
-        self._paste_mode_btn.setObjectName("ChipBtn")
+        self._paste_mode_btn.setObjectName("SecondaryBtn")
+        self._paste_mode_btn.setFixedHeight(28)
+        self._paste_mode_btn.setStyleSheet("padding: 3px 10px; border-radius: 8px; font-size: 11.5px;")
         self._paste_mode_btn.setCursor(Qt.PointingHandCursor)
         self._paste_mode_btn.setFocusPolicy(Qt.NoFocus)
         self._paste_mode_btn.setToolTip(
@@ -735,25 +737,22 @@ class GifTab(QWidget):
         self._add_bar = QFrame()
         self._add_bar.setObjectName("SettingsSection")
         self._add_bar.setVisible(False)
-        ab = QVBoxLayout(self._add_bar)
+        ab = QHBoxLayout(self._add_bar)
         ab.setContentsMargins(8, 8, 8, 8)
         ab.setSpacing(6)
         self._add_url = QLineEdit()
         self._add_url.setObjectName("DrawerInput")
-        self._add_url.setPlaceholderText("Paste direct .gif URL (Giphy / Klipy / CDN)…")
-        ab.addWidget(self._add_url)
-        row2 = QHBoxLayout()
-        row2.setSpacing(6)
+        self._add_url.setPlaceholderText("URL")
+        ab.addWidget(self._add_url, 2)
         self._add_title = QLineEdit()
         self._add_title.setObjectName("DrawerInput")
-        self._add_title.setPlaceholderText("Name / tags (e.g. cat dance)")
-        row2.addWidget(self._add_title, 1)
+        self._add_title.setPlaceholderText("Name")
+        ab.addWidget(self._add_title, 2)
         save_btn = QPushButton("Save")
-        save_btn.setObjectName("PrimaryBtn")
+        save_btn.setObjectName("WhiteChipBtn")
         save_btn.setCursor(Qt.PointingHandCursor)
         save_btn.clicked.connect(self._save_custom_gif)
-        row2.addWidget(save_btn)
-        ab.addLayout(row2)
+        ab.addWidget(save_btn)
         lay.addWidget(self._add_bar)
 
         self._scroll = QScrollArea()
@@ -767,9 +766,9 @@ class GifTab(QWidget):
         self._api_link.setCursor(Qt.PointingHandCursor)
         self._api_link.setFocusPolicy(Qt.NoFocus)
         self._api_link.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #7C808C; "
+            "QPushButton { background: transparent; border: none; color: #9E9FA8; "
             "font-size: 11px; text-align: left; padding: 2px 2px 0px 2px; }"
-            "QPushButton:hover { color: #60CDFF; }"
+            "QPushButton:hover { color: #6ACCFB; }"
         )
         self._api_link.clicked.connect(self.open_settings_requested.emit)
         lay.addWidget(self._api_link)
@@ -931,7 +930,7 @@ class GifTab(QWidget):
         vlay.addWidget(status_lbl)
 
         load_more_btn = QPushButton("Load 10 more GIFs")
-        load_more_btn.setObjectName("SecondaryBtn")
+        load_more_btn.setObjectName("WhiteBtn")
         load_more_btn.setCursor(Qt.PointingHandCursor)
         load_more_btn.setFocusPolicy(Qt.NoFocus)
         load_more_btn.setVisible(False)
