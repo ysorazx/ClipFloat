@@ -33,14 +33,14 @@ class ColorSwatch(QWidget):
     def __init__(self, hex_color: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._color = QColor(hex_color)
-        self.setFixedSize(30, 30)
+        self.setFixedSize(28, 28)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(255, 255, 255, 175), 1.3))
+        p.setPen(QPen(QColor(255, 255, 255, 190), 1.25))
         p.setBrush(self._color)
-        p.drawEllipse(QRectF(2.0, 2.0, 26.0, 26.0))
+        p.drawEllipse(QRectF(2.0, 2.0, 24.0, 24.0))
         p.end()
 
 
@@ -51,7 +51,7 @@ class RoundedThumb(QWidget):
         self,
         image_path: Optional[Path],
         width: int = 104,
-        height: int = 58,
+        height: int = 54,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -144,12 +144,14 @@ class _DangerMenuRow(QPushButton):
         super().__init__("  Delete", parent)
         self.setIcon(svg_icon("trash", DANGER, 14))
         self.setIconSize(QSize(14, 14))
+        self.setFixedHeight(28)
+        self.setMinimumWidth(180)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
         self.setStyleSheet(
             "QPushButton { background: transparent; border: none; border-radius: 7px; "
             "color: #FF8E85; font-size: 12px; font-weight: 400; text-align: left; "
-            "padding: 6px 14px 6px 7px; }"
+            "padding: 4px 14px 4px 10px; }"
             "QPushButton:hover { background-color: rgba(255, 126, 117, 0.18); color: #FFB4AE; }"
         )
 
@@ -198,7 +200,7 @@ class ClipboardCard(QFrame):
 
     def _build_ui(self, quick_index: Optional[int]) -> None:
         root = QHBoxLayout(self)
-        root.setContentsMargins(10, 9, 10, 9)
+        root.setContentsMargins(10, 8, 10, 8)
         root.setSpacing(9)
 
         # Crisp pure-white 3px vertical pill on highlighted card (hidden during multi-select)
@@ -226,7 +228,13 @@ class ClipboardCard(QFrame):
 
         self._img_eye_btn: Optional[QPushButton] = None
         if self.item.item_type == "image":
-            self._img_eye_btn = self._make_action_btn("eye", "#F2F2F5", "Preview full image")
+            self._img_eye_btn = QPushButton()
+            self._img_eye_btn.setObjectName("ImgEyeBtn")
+            self._img_eye_btn.setIcon(svg_icon("eye", color="#F2F2F5", size=15))
+            self._img_eye_btn.setIconSize(QSize(15, 15))
+            self._img_eye_btn.setToolTip("Preview full image")
+            self._img_eye_btn.setCursor(Qt.PointingHandCursor)
+            self._img_eye_btn.setFocusPolicy(Qt.NoFocus)
             self._img_eye_btn.clicked.connect(lambda: self.preview_requested.emit(self.item.id))
 
         self._actions_box = QWidget()
@@ -267,7 +275,7 @@ class ClipboardCard(QFrame):
         # Center content column — header badges + actions on top row, full-width preview below!
         content_col = QVBoxLayout()
         content_col.setContentsMargins(0, 0, 0, 0)
-        content_col.setSpacing(4)
+        content_col.setSpacing(3)
 
         def _add_right_controls(target_row: QHBoxLayout) -> None:
             target_row.addWidget(self._pinned_indicator, 0, Qt.AlignTop | Qt.AlignRight)
@@ -415,13 +423,13 @@ class ClipboardCard(QFrame):
             preview.setMaximumHeight(54)
             if self.item.item_type == "code":
                 preview.setStyleSheet(
-                    'font-family: "JetBrains Mono", "Inconsolata", "DejaVu Sans Mono", "Liberation Mono", monospace; '
-                    "font-size: 11.5px; color: #F2F2F5;"
+                    'font-family: "JetBrains Mono", "Inconsolata", "DejaVu Sans Mono", monospace; '
+                    "font-size: 11px; color: #F4F4F6;"
                 )
             elif self.item.item_type == "url":
-                preview.setStyleSheet("color: #7ED4FF; font-size: 12.5px;")
+                preview.setStyleSheet("color: #7ED4FF; font-size: 12px; font-weight: 400;")
             else:
-                preview.setStyleSheet("color: #F4F4F6; font-size: 13px;")
+                preview.setStyleSheet("color: #F4F4F6; font-size: 12px;")
 
             if has_badges:
                 content_col.addWidget(preview)

@@ -1,16 +1,18 @@
-"""ClipFloat Graphite — Liquid Glass Dark stylesheet & custom controls."""
+"""ClipFloat Graphite — Pixel-exact Liquid Glass Dark stylesheet, bundled fonts & controls."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PyQt5.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, pyqtProperty, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen
-from PyQt5.QtWidgets import QWidget
+from PyQt5.QtGui import QColor, QFontDatabase, QPainter, QPainterPath, QPen
+from PyQt5.QtWidgets import QApplication, QWidget
 
 # ClipFloat Graphite Liquid-Glass palette (pixel-sampled from ClipFloat-Graphite spec)
 ACCENT = "#6ACCFB"
 ACCENT_HOVER = "#86DAFF"
 ACCENT_TEXT = "#0A1924"
-WHITE_CTA = "#F4F4F6"
+WHITE_CTA = "#F5F5F7"
 WHITE_CTA_HOVER = "#FFFFFF"
 WHITE_CTA_TEXT = "#111113"
 PIN_GOLD = "#F5B749"
@@ -20,14 +22,28 @@ DANGER_BORDER = "#E5837B"
 SUCCESS = "#6CCB5F"
 
 SURFACE_BASE = "#1B1C1E"
-SURFACE_HEADER = "#242527"
+SURFACE_HEADER = "#232426"
 SURFACE_CARD = "#262729"
 SURFACE_CARD_HOVER = "#343538"
 SURFACE_CARD_ACTIVE = "#484A4D"
 
 TEXT_PRIMARY = "#F4F4F6"
-TEXT_SECONDARY = "#C8C9CE"
-TEXT_MUTED = "#8E9098"
+TEXT_SECONDARY = "#D0D2D8"
+TEXT_MUTED = "#B0B2BA"
+
+def load_bundled_fonts() -> None:
+    """Register bundled SIL-OFL Inter & JetBrains Mono static TTFs once per QApplication."""
+    app = QApplication.instance()
+    if app is None or app.property("_clipfloat_fonts_loaded"):
+        return
+    fonts_dir = Path(__file__).resolve().parent / "fonts"
+    if fonts_dir.is_dir():
+        for ttf in sorted(fonts_dir.glob("*.ttf")):
+            try:
+                QFontDatabase.addApplicationFont(str(ttf))
+            except Exception:
+                pass
+    app.setProperty("_clipfloat_fonts_loaded", True)
 
 
 APP_QSS = f"""
@@ -42,18 +58,18 @@ QPushButton#MasterTabBtn {{
     background-color: transparent;
     border: 1px solid transparent;
     border-radius: 9px;
-    padding: 0px 0px 3px 0px;
+    padding: 0px 0px 2px 0px;
     color: {TEXT_SECONDARY};
 }}
 QPushButton#MasterTabBtn:hover {{
     background-color: rgba(255, 255, 255, 0.10);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.15);
     color: #FFFFFF;
 }}
 QPushButton#MasterTabBtn[active="true"] {{
     background-color: qlineargradient(
         x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba(255, 255, 255, 0.24),
+        stop:0 rgba(255, 255, 255, 0.23),
         stop:1 rgba(255, 255, 255, 0.12)
     );
     border: 1px solid rgba(255, 255, 255, 0.30);
@@ -64,11 +80,11 @@ QPushButton#MasterTabBtn[active="true"] {{
 QPushButton#HeaderIconBtn {{
     background-color: transparent;
     border: 1px solid transparent;
-    border-radius: 9px;
-    min-width: 34px;
-    max-width: 34px;
-    min-height: 32px;
-    max-height: 32px;
+    border-radius: 8px;
+    min-width: 33px;
+    max-width: 33px;
+    min-height: 31px;
+    max-height: 31px;
     padding: 0px;
 }}
 QPushButton#HeaderIconBtn:hover {{
@@ -78,55 +94,59 @@ QPushButton#HeaderIconBtn:hover {{
 QPushButton#HeaderIconBtn[active="true"] {{
     background-color: qlineargradient(
         x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba(255, 255, 255, 0.24),
+        stop:0 rgba(255, 255, 255, 0.23),
         stop:1 rgba(255, 255, 255, 0.12)
     );
     border: 1px solid rgba(255, 255, 255, 0.30);
 }}
 QPushButton#HeaderIconBtn[keepActive="true"] {{
-    background-color: rgba(106, 204, 251, 0.16);
-    border: 1px solid rgba(106, 204, 251, 0.50);
+    background-color: rgba(106, 204, 251, 0.18);
+    border: 1px solid rgba(106, 204, 251, 0.48);
 }}
 QPushButton#HeaderIconBtn[paused="true"] {{
-    background-color: rgba(245, 183, 73, 0.14);
-    border: 1px solid rgba(245, 183, 73, 0.42);
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.20);
 }}
 
 /* ── Search Input (Recessed Graphite Glass Well) ── */
 QFrame#SearchBox {{
-    background-color: #17181A;
-    border: 1px solid rgba(255, 255, 255, 0.24);
+    background-color: #161719;
+    border: 1px solid rgba(255, 255, 255, 0.28);
     border-radius: 10px;
+    min-height: 34px;
+    max-height: 34px;
 }}
 QFrame#SearchBox[focused="true"] {{
     background-color: #151618;
-    border: 1px solid rgba(106, 204, 251, 0.60);
+    border: 1px solid rgba(106, 204, 251, 0.62);
     border-bottom: 2px solid {ACCENT};
 }}
 QLineEdit#SearchInput {{
     background: transparent;
     border: none;
-    padding: 6px 4px;
+    padding: 4px 2px;
     color: {TEXT_PRIMARY};
-    font-size: 12.5px;
+    font-size: 13px;
     selection-background-color: rgba(106, 204, 251, 0.35);
 }}
 
 /* ── Drawer Inputs, SpinBoxes & ComboBoxes ── */
 QLineEdit#DrawerInput, QPlainTextEdit#DrawerEditor, QSpinBox, QDoubleSpinBox, QComboBox {{
     background-color: #191A1C;
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    border-radius: 9px;
-    padding: 6px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    border-radius: 8px;
+    padding: 4px 9px;
     color: {TEXT_PRIMARY};
+    font-size: 11px;
     selection-background-color: rgba(106, 204, 251, 0.35);
 }}
-QLineEdit#DrawerInput:focus, QPlainTextEdit#DrawerEditor:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
+QLineEdit#DrawerInput:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
     background-color: #161719;
     border: 1px solid {ACCENT};
 }}
 QSpinBox, QDoubleSpinBox {{
     padding-right: 22px;
+    min-height: 18px;
 }}
 QSpinBox::up-button, QDoubleSpinBox::up-button,
 QSpinBox::down-button, QDoubleSpinBox::down-button {{
@@ -150,7 +170,7 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
 }}
 QComboBox::drop-down {{
     border: none;
-    width: 26px;
+    width: 24px;
     background: transparent;
 }}
 QComboBox::down-arrow {{
@@ -170,43 +190,54 @@ QComboBox QAbstractItemView {{
 }}
 QPlainTextEdit#DrawerEditor {{
     background-color: #232427;
-    border: 1px solid rgba(255, 255, 255, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.26);
     border-radius: 12px;
-    padding: 12px;
-    color: #F2F2F5;
-    font-family: "JetBrains Mono", "Inconsolata", "DejaVu Sans Mono", "Liberation Mono", monospace;
-    font-size: 12.5px;
+    padding: 13px;
+    color: #F4F4F6;
+    font-family: "JetBrains Mono", "Inconsolata", "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+}}
+QPlainTextEdit#DrawerEditor:focus {{
+    background-color: #232427;
+    border: 1px solid rgba(255, 255, 255, 0.36);
 }}
 QPlainTextEdit#DumpPreview {{
     background-color: #1D1E20;
     border: 1px solid rgba(255, 255, 255, 0.24);
-    border-radius: 11px;
-    padding: 9px 10px;
-    color: #E8E9EC;
-    font-family: "JetBrains Mono", "Inconsolata", "DejaVu Sans Mono", "Liberation Mono", monospace;
-    font-size: 11.5px;
+    border-radius: 10px;
+    padding: 7px 9px;
+    color: #ECEEF2;
+    font-family: "JetBrains Mono", "Inconsolata", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+}}
+QPlainTextEdit#DumpPreview QScrollBar:vertical {{
+    background: rgba(255, 255, 255, 0.05);
+    width: 8px;
+    margin: 2px 0px 2px 2px;
+    border-radius: 3px;
 }}
 
 /* ── Sub-filter Full-Rounded Monochrome Glass Pills ── */
 QPushButton#FilterPill {{
     background-color: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 12px;
-    color: #DCDCE0;
-    font-size: 11.5px;
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 10px;
+    color: #E2E3E8;
+    font-size: 11px;
     font-weight: 500;
-    padding: 4px 11px;
+    padding: 2px 6px;
+    min-height: 16px;
 }}
 QPushButton#FilterPill:hover {{
     background-color: rgba(255, 255, 255, 0.12);
-    border: 1px solid rgba(255, 255, 255, 0.30);
+    border: 1px solid rgba(255, 255, 255, 0.32);
     color: #FFFFFF;
 }}
 QPushButton#FilterPill[active="true"] {{
-    background-color: #F7F7F8;
+    background-color: #F8F8F9;
     border: 1px solid #FFFFFF;
     color: {WHITE_CTA_TEXT};
-    font-weight: 700;
+    font-weight: 600;
 }}
 
 /* ── Primary Cyan, Primary White, Secondary Glass, Chip & Danger Buttons ── */
@@ -216,8 +247,8 @@ QPushButton#PrimaryBtn {{
     border-radius: 10px;
     color: {ACCENT_TEXT};
     font-weight: 700;
-    font-size: 12.5px;
-    padding: 8px 14px;
+    font-size: 12px;
+    padding: 7px 14px;
 }}
 QPushButton#PrimaryBtn:hover {{
     background-color: {ACCENT_HOVER};
@@ -234,8 +265,8 @@ QPushButton#WhiteBtn {{
     border-radius: 10px;
     color: {WHITE_CTA_TEXT};
     font-weight: 700;
-    font-size: 12.5px;
-    padding: 8px 14px;
+    font-size: 12px;
+    padding: 7px 14px;
 }}
 QPushButton#WhiteBtn:hover {{
     background-color: {WHITE_CTA_HOVER};
@@ -249,11 +280,11 @@ QPushButton#WhiteBtn:disabled {{
 QPushButton#WhiteChipBtn {{
     background-color: {WHITE_CTA};
     border: 1px solid #FFFFFF;
-    border-radius: 8px;
+    border-radius: 7px;
     color: {WHITE_CTA_TEXT};
-    font-weight: 700;
-    font-size: 11.5px;
-    padding: 4px 11px;
+    font-weight: 600;
+    font-size: 11px;
+    padding: 3px 10px;
 }}
 QPushButton#WhiteChipBtn:hover {{
     background-color: {WHITE_CTA_HOVER};
@@ -270,7 +301,7 @@ QPushButton#SecondaryBtn {{
     color: {TEXT_PRIMARY};
     font-weight: 600;
     font-size: 12px;
-    padding: 7px 12px;
+    padding: 6px 12px;
 }}
 QPushButton#SecondaryBtn:hover {{
     background-color: qlineargradient(
@@ -282,13 +313,13 @@ QPushButton#SecondaryBtn:hover {{
 }}
 
 QPushButton#ChipBtn {{
-    background-color: rgba(255, 255, 255, 0.07);
+    background-color: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.20);
     border-radius: 11px;
-    color: #E4E4E7;
-    font-size: 11.5px;
+    color: #E4E5EA;
+    font-size: 11px;
     font-weight: 500;
-    padding: 4px 10px;
+    padding: 3px 10px;
 }}
 QPushButton#ChipBtn:hover {{
     background-color: rgba(255, 255, 255, 0.14);
@@ -296,14 +327,14 @@ QPushButton#ChipBtn:hover {{
     color: #FFFFFF;
 }}
 QPushButton#ChipBtn[active="true"] {{
-    background-color: #F7F7F8;
+    background-color: #F8F8F9;
     border: 1px solid #FFFFFF;
     color: {WHITE_CTA_TEXT};
-    font-weight: 700;
+    font-weight: 600;
 }}
 QPushButton#ChipBtn[danger="true"] {{
     background-color: rgba(255, 130, 120, 0.10);
-    border: 1px solid rgba(235, 130, 122, 0.52);
+    border: 1px solid rgba(235, 130, 122, 0.54);
     color: #FF8E85;
     font-weight: 600;
 }}
@@ -313,14 +344,21 @@ QPushButton#ChipBtn[danger="true"]:hover {{
     color: #FFFFFF;
 }}
 
+/* Settings preset buttons are sleek 7px rounded rectangles (matches 07-History-and-Hotkeys) */
+QFrame#SettingsSection QPushButton#ChipBtn {{
+    border-radius: 7px;
+    padding: 3px 9px;
+    font-size: 11px;
+}}
+
 QPushButton#DangerBtn {{
     background-color: rgba(45, 33, 33, 0.90);
     border: 1px solid {DANGER_BORDER};
-    border-radius: 10px;
+    border-radius: 9px;
     color: #FFA49B;
     font-weight: 600;
     font-size: 12px;
-    padding: 7px 12px;
+    padding: 6px 12px;
 }}
 QPushButton#DangerBtn:hover {{
     background-color: rgba(235, 115, 108, 0.22);
@@ -333,11 +371,25 @@ QPushButton#CardActionBtn {{
     background-color: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.24);
     border-radius: 7px;
-    min-width: 28px;
-    max-width: 28px;
-    min-height: 28px;
-    max-height: 28px;
+    min-width: 26px;
+    max-width: 26px;
+    min-height: 26px;
+    max-height: 26px;
     padding: 0px;
+}}
+QPushButton#ImgEyeBtn {{
+    background-color: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.26);
+    border-radius: 7px;
+    min-width: 34px;
+    max-width: 34px;
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0px;
+}}
+QPushButton#ImgEyeBtn:hover {{
+    background-color: rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.42);
 }}
 QPushButton#CardActionBtn:hover {{
     background-color: rgba(255, 255, 255, 0.18);
@@ -359,7 +411,7 @@ QFrame#ClipboardCard {{
         stop:0 #28292B,
         stop:1 #222325
     );
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.17);
     border-radius: 12px;
 }}
 QFrame#ClipboardCard:hover {{
@@ -373,19 +425,23 @@ QFrame#ClipboardCard:hover {{
 QFrame#ClipboardCard[highlighted="true"] {{
     background-color: qlineargradient(
         x1:0, y1:0, x2:0, y2:1,
-        stop:0 #4F5154,
-        stop:0.55 #424447,
-        stop:1 #47494C
+        stop:0 #505255,
+        stop:0.55 #444649,
+        stop:1 #494B4E
     );
-    border: 1px solid rgba(255, 255, 255, 0.52);
+    border: 1px solid rgba(255, 255, 255, 0.54);
 }}
 QFrame#ClipboardCard[multiSelected="true"] {{
     background-color: qlineargradient(
         x1:0, y1:0, x2:0, y2:1,
-        stop:0 #4B4D50,
-        stop:1 #3F4144
+        stop:0 #4C4E51,
+        stop:1 #404245
     );
     border: 1px solid rgba(255, 255, 255, 0.52);
+}}
+QFrame#ClipboardCard[highlighted="true"] QLabel#MetaLabel,
+QFrame#ClipboardCard[multiSelected="true"] QLabel#MetaLabel {{
+    color: #DADCE2;
 }}
 
 /* ── Emoji / Kaomoji / Symbol / GIF Glass Tiles ── */
@@ -398,8 +454,8 @@ QPushButton#EmojiTile {{
     color: {TEXT_SECONDARY};
 }}
 QPushButton#EmojiTile:hover, QPushButton#EmojiTile[kbFocused="true"] {{
-    background-color: #2E3034;
-    border: 1.5px solid {ACCENT};
+    background-color: #2D2F33;
+    border: 1.6px solid {ACCENT};
 }}
 
 QPushButton#KaomojiTile {{
@@ -408,16 +464,16 @@ QPushButton#KaomojiTile {{
         stop:0 #292A2D,
         stop:1 #222325
     );
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.17);
     border-radius: 10px;
     color: {TEXT_PRIMARY};
     font-family: "DejaVu Sans", "NanumGothic", "Liberation Sans", sans-serif;
     font-size: 12px;
-    padding: 5px 8px;
+    padding: 4px 8px;
 }}
 QPushButton#KaomojiTile:hover, QPushButton#KaomojiTile[kbFocused="true"] {{
     background-color: #34363A;
-    border: 1.5px solid {ACCENT};
+    border: 1.6px solid {ACCENT};
 }}
 
 QPushButton#AsciiArtTile {{
@@ -426,17 +482,17 @@ QPushButton#AsciiArtTile {{
         stop:0 #292A2D,
         stop:1 #222325
     );
-    border: 1px solid rgba(255, 255, 255, 0.17);
-    border-radius: 11px;
-    color: #F2F2F5;
-    font-family: "JetBrains Mono", "DejaVu Sans Mono", "Inconsolata", "Liberation Mono", monospace;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 10px;
+    color: #F4F4F6;
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", "Inconsolata", monospace;
     font-size: 11px;
-    padding: 8px 10px;
+    padding: 6px 10px;
     text-align: left;
 }}
 QPushButton#AsciiArtTile:hover, QPushButton#AsciiArtTile[kbFocused="true"] {{
     background-color: #34363A;
-    border: 1.5px solid {ACCENT};
+    border: 1.6px solid {ACCENT};
     color: #FFFFFF;
 }}
 
@@ -446,16 +502,16 @@ QPushButton#SymbolTile {{
         stop:0 #28292B,
         stop:1 #222325
     );
-    border: 1px solid rgba(255, 255, 255, 0.15);
+    border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 9px;
     color: {TEXT_PRIMARY};
     font-family: "DejaVu Sans", "FreeSans", "OpenSymbol", sans-serif;
-    font-size: 16px;
+    font-size: 17px;
     padding: 0px;
 }}
 QPushButton#SymbolTile:hover, QPushButton#SymbolTile[kbFocused="true"] {{
     background-color: #35373B;
-    border: 1.5px solid {ACCENT};
+    border: 1.6px solid {ACCENT};
     color: #FFFFFF;
 }}
 
@@ -470,12 +526,12 @@ QFrame#SelectionBar {{
 }}
 QFrame#SelectionBar QPushButton#ChipBtn {{
     border-radius: 7px;
-    padding: 4px 8px;
+    padding: 3px 8px;
     font-size: 11px;
 }}
 QFrame#SelectionBar QPushButton#WhiteChipBtn {{
     border-radius: 7px;
-    padding: 4px 10px;
+    padding: 3px 10px;
     font-size: 11px;
 }}
 
@@ -485,36 +541,36 @@ QFrame#SettingsSection {{
         stop:0 #28292B,
         stop:1 #212224
     );
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.19);
+    border-radius: 11px;
 }}
 
 QLabel#SectionTitle {{
-    color: #B4B6BE;
-    font-size: 10.5px;
+    color: #C4C6CE;
+    font-size: 10px;
     font-weight: 700;
-    letter-spacing: 0.7px;
+    letter-spacing: 0.6px;
 }}
 
 /* ── Content-Type Frosted Micro Badges ── */
 QLabel#TypeBadge {{
-    background-color: rgba(106, 204, 251, 0.16);
-    border: 1px solid rgba(106, 204, 251, 0.34);
-    color: #9ADFFF;
+    background-color: rgba(110, 175, 215, 0.22);
+    border: 1px solid rgba(130, 195, 235, 0.36);
+    color: #C2E6FA;
     border-radius: 6px;
-    padding: 1px 7px;
+    padding: 2px 8px;
     font-size: 10px;
-    font-weight: 700;
+    font-weight: 600;
 }}
 QLabel#TypeBadge[kind="url"] {{
     background-color: rgba(255, 255, 255, 0.09);
     border: 1px solid rgba(255, 255, 255, 0.22);
-    color: #E8E9EC;
+    color: #EFEFF2;
 }}
 QLabel#TypeBadge[kind="file"] {{
-    background-color: rgba(106, 204, 251, 0.16);
-    border: 1px solid rgba(106, 204, 251, 0.34);
-    color: #9ADFFF;
+    background-color: rgba(110, 175, 215, 0.22);
+    border: 1px solid rgba(130, 195, 235, 0.36);
+    color: #C2E6FA;
 }}
 QLabel#TypeBadge[kind="color"] {{
     background-color: rgba(255, 255, 255, 0.10);
@@ -522,14 +578,14 @@ QLabel#TypeBadge[kind="color"] {{
     color: #F4F4F6;
 }}
 QLabel#TypeBadge[kind="image"] {{
-    background-color: rgba(106, 204, 251, 0.16);
-    border: 1px solid rgba(106, 204, 251, 0.34);
-    color: #9ADFFF;
+    background-color: rgba(110, 175, 215, 0.22);
+    border: 1px solid rgba(130, 195, 235, 0.36);
+    color: #C2E6FA;
 }}
 QLabel#TypeBadge[kind="label"] {{
     background-color: rgba(255, 255, 255, 0.10);
     border: 1px solid rgba(255, 255, 255, 0.24);
-    color: #F0F0F2;
+    color: #F2F2F5;
 }}
 
 QLabel#MetaLabel {{
@@ -537,9 +593,9 @@ QLabel#MetaLabel {{
     font-size: 11px;
 }}
 QLabel#IndexBadge {{
-    color: #DCDDE2;
-    font-size: 10.5px;
-    font-weight: 600;
+    color: #E2E3E8;
+    font-size: 11px;
+    font-weight: 500;
     background-color: rgba(255, 255, 255, 0.07);
     border: 1px solid rgba(255, 255, 255, 0.18);
     border-radius: 6px;
@@ -547,17 +603,23 @@ QLabel#IndexBadge {{
     min-width: 14px;
 }}
 QLabel#FooterLabel {{
-    color: #D2D3D8;
-    font-size: 11.5px;
+    color: #E8E9EE;
+    font-size: 12px;
+    font-weight: 400;
+}}
+QLabel#FooterHint {{
+    color: #E4E5EA;
+    font-size: 12px;
+    font-weight: 400;
 }}
 QLabel#ToastLabel {{
     color: #F4F4F6;
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: rgba(255, 255, 255, 0.07);
     border: 1px solid rgba(255, 255, 255, 0.24);
     border-radius: 7px;
-    padding: 2px 10px;
+    padding: 2px 11px;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 500;
 }}
 
 QScrollArea {{
@@ -568,18 +630,18 @@ QScrollArea > QWidget > QWidget {{
     background: transparent;
 }}
 QScrollBar:vertical {{
-    background: rgba(255, 255, 255, 0.04);
-    width: 12px;
-    margin: 2px 0px 2px 3px;
-    border-radius: 4px;
+    background: transparent;
+    width: 10px;
+    margin: 2px 1px 2px 3px;
+    border-radius: 3px;
 }}
 QScrollBar::handle:vertical {{
-    background: #8E9094;
-    border-radius: 4px;
+    background: #96989D;
+    border-radius: 3px;
     min-height: 40px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: #B8BAC0;
+    background: #C4C6CC;
 }}
 QScrollBar::handle:vertical:pressed {{
     background: {ACCENT};
@@ -605,12 +667,12 @@ QSlider::sub-page:horizontal {{
     background: {ACCENT};
 }}
 QSlider::handle:horizontal {{
-    background: #78D2FC;
-    border: 1.5px solid rgba(255, 255, 255, 0.45);
+    background: #72D0FC;
+    border: none;
     width: 14px;
     height: 14px;
-    margin: -6px 0;
-    border-radius: 8px;
+    margin: -5px 0;
+    border-radius: 7px;
 }}
 QSlider::handle:horizontal:hover {{
     background: {ACCENT_HOVER};
@@ -618,13 +680,13 @@ QSlider::handle:horizontal:hover {{
 
 QMenu {{
     background-color: #28292B;
-    border: 1px solid rgba(255, 255, 255, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.26);
     border-radius: 11px;
-    padding: 6px;
+    padding: 5px;
     color: {TEXT_PRIMARY};
 }}
 QMenu::item {{
-    padding: 6px 22px 6px 10px;
+    padding: 5px 24px 5px 10px;
     border-radius: 7px;
     font-size: 12px;
 }}
@@ -637,14 +699,14 @@ QMenu::icon {{
 }}
 QMenu::separator {{
     height: 1px;
-    background: rgba(255, 255, 255, 0.12);
-    margin: 5px 8px;
+    background: rgba(255, 255, 255, 0.16);
+    margin: 4px 8px;
 }}
 """
 
 
 class ToggleSwitch(QWidget):
-    """Smooth animated ClipFloat Graphite toggle switch (cyan ON + dark knob, dark glass OFF + white knob)."""
+    """Smooth animated ClipFloat Graphite toggle switch (38x20px, matches 07-09)."""
 
     toggled = pyqtSignal(bool)
 
@@ -652,7 +714,7 @@ class ToggleSwitch(QWidget):
         super().__init__(parent)
         self._checked = bool(checked)
         self._offset = 1.0 if self._checked else 0.0
-        self.setFixedSize(42, 22)
+        self.setFixedSize(38, 20)
         self.setCursor(Qt.PointingHandCursor)
         self._anim = QPropertyAnimation(self, b"offset", self)
         self._anim.setDuration(130)
@@ -694,7 +756,7 @@ class ToggleSwitch(QWidget):
         super().mouseReleaseEvent(event)
 
     def sizeHint(self) -> QSize:
-        return QSize(42, 22)
+        return QSize(38, 20)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -707,15 +769,15 @@ class ToggleSwitch(QWidget):
         g = int(53 + (204 - 53) * self._offset)
         b = int(56 + (251 - 56) * self._offset)
         track = QColor(r, g, b, 255)
-        border = QColor(255, 255, 255, 95) if not self._checked else QColor(126, 214, 255, 255)
+        border = QColor(255, 255, 255, 98) if not self._checked else QColor(126, 214, 255, 255)
 
         path = QPainterPath()
         path.addRoundedRect(rect, radius, radius)
         p.fillPath(path, track)
-        p.setPen(QPen(border, 1.2))
+        p.setPen(QPen(border, 1.15))
         p.drawPath(path)
 
-        margin = 3.5
+        margin = 3.0
         knob_d = self.height() - margin * 2.0
         x_start = margin
         x_end = self.width() - margin - knob_d

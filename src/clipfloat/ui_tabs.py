@@ -100,21 +100,21 @@ class HorizontalPillBar(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(34)
+        self.setFixedHeight(28)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(4)
+        outer.setSpacing(3)
 
         arrow_qss = (
             "QPushButton { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.18); "
-            "border-radius: 9px; color: #DCDCE0; font-size: 13px; font-weight: 700; padding: 0px; }"
+            "border-radius: 8px; color: #DCDCE0; font-size: 12px; font-weight: 700; padding: 0px; }"
             "QPushButton:hover { background: rgba(255,255,255,0.14); color: #FFFFFF; border-color: rgba(255,255,255,0.34); }"
         )
 
         self._left_btn = QPushButton("‹")
-        self._left_btn.setFixedSize(22, 26)
+        self._left_btn.setFixedSize(19, 22)
         self._left_btn.setCursor(Qt.PointingHandCursor)
         self._left_btn.setFocusPolicy(Qt.NoFocus)
         self._left_btn.setStyleSheet(arrow_qss)
@@ -124,7 +124,7 @@ class HorizontalPillBar(QWidget):
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
-        self._scroll.setFixedHeight(34)
+        self._scroll.setFixedHeight(28)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFrameShape(QFrame.NoFrame)
@@ -134,14 +134,14 @@ class HorizontalPillBar(QWidget):
 
         self._inner = QWidget()
         self._lay = QHBoxLayout(self._inner)
-        self._lay.setContentsMargins(0, 3, 0, 3)
-        self._lay.setSpacing(5)
+        self._lay.setContentsMargins(0, 2, 0, 2)
+        self._lay.setSpacing(4)
         self._lay.addStretch(1)
         self._scroll.setWidget(self._inner)
         outer.addWidget(self._scroll, 1)
 
         self._right_btn = QPushButton("›")
-        self._right_btn.setFixedSize(22, 26)
+        self._right_btn.setFixedSize(19, 22)
         self._right_btn.setCursor(Qt.PointingHandCursor)
         self._right_btn.setFocusPolicy(Qt.NoFocus)
         self._right_btn.setStyleSheet(arrow_qss)
@@ -226,9 +226,10 @@ class EmojiTab(QWidget):
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(7)
 
         self._cat_bar = HorizontalPillBar()
+        self._cat_bar._lay.setSpacing(3)
         self._cat_btns: Dict[str, QPushButton] = {}
         short_labels = {
             "Smileys": "Faces",
@@ -306,9 +307,9 @@ class EmojiTab(QWidget):
 
         host = QWidget()
         grid = QGridLayout(host)
-        grid.setContentsMargins(2, 4, 4, 10)
-        grid.setHorizontalSpacing(4)
-        grid.setVerticalSpacing(7)
+        grid.setContentsMargins(0, 4, 4, 8)
+        grid.setHorizontalSpacing(5)
+        grid.setVerticalSpacing(6)
         grid.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
         self._grid_host = host
         self._grid = grid
@@ -343,7 +344,7 @@ class EmojiTab(QWidget):
                 emoji, kw = self._pending_items[idx]
                 btn = _HoverTileButton(hint=kw)
                 btn.setObjectName("EmojiTile")
-                btn.setFixedSize(41, 41)
+                btn.setFixedSize(42, 43)
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.setFocusPolicy(Qt.NoFocus)
                 nice_name = kw.split()[0].capitalize() if kw else "Emoji"
@@ -363,14 +364,14 @@ class EmojiTab(QWidget):
 
             self._rendered_count = end
             rows = (self._rendered_count + self.COLS - 1) // self.COLS
-            self._grid_host.setMinimumHeight(rows * (41 + 7) + 16)
+            self._grid_host.setMinimumHeight(rows * (43 + 6) + 12)
         finally:
             self._grid_host.setUpdatesEnabled(True)
         if start == 0 and self._tile_list:
-            self._apply_kb_focus(0)
+            self._apply_kb_focus(0, emit_hint=False)
         return end - start
 
-    def _apply_kb_focus(self, new_idx: int) -> None:
+    def _apply_kb_focus(self, new_idx: int, emit_hint: bool = True) -> None:
         if not self._tile_list:
             return
         new_idx = max(0, min(new_idx, len(self._pending_items) - 1))
@@ -390,8 +391,9 @@ class EmojiTab(QWidget):
             cur.style().unpolish(cur)
             cur.style().polish(cur)
             self._scroll.ensureWidgetVisible(cur, 12, 18)
-            _, kw = self._pending_items[self._kb_idx]
-            self.hover_hint.emit(kw)
+            if emit_hint:
+                _, kw = self._pending_items[self._kb_idx]
+                self.hover_hint.emit(kw)
 
     def move_selection(self, dc: int, dr: int) -> bool:
         if not self._pending_items:
@@ -455,7 +457,7 @@ class _ModernGifTile(QWidget):
 
         self.setCursor(Qt.PointingHandCursor)
         self.setMouseTracking(True)
-        self.setFixedHeight(106)
+        self.setFixedHeight(119)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setToolTip(entry.title)
 
@@ -672,7 +674,7 @@ class GifTab(QWidget):
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(7)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 2, 0, 2)
@@ -712,8 +714,8 @@ class GifTab(QWidget):
 
         self._paste_mode_btn = QPushButton("URL")
         self._paste_mode_btn.setObjectName("SecondaryBtn")
-        self._paste_mode_btn.setFixedHeight(28)
-        self._paste_mode_btn.setStyleSheet("padding: 3px 10px; border-radius: 8px; font-size: 11.5px;")
+        self._paste_mode_btn.setFixedHeight(23)
+        self._paste_mode_btn.setStyleSheet("padding: 2px 9px; border-radius: 7px; font-size: 11px;")
         self._paste_mode_btn.setCursor(Qt.PointingHandCursor)
         self._paste_mode_btn.setFocusPolicy(Qt.NoFocus)
         self._paste_mode_btn.setToolTip(
@@ -724,8 +726,11 @@ class GifTab(QWidget):
 
         self._add_btn = QPushButton()
         self._add_btn.setObjectName("CardActionBtn")
-        self._add_btn.setIcon(svg_icon("plus", "#E5E5E5", 14))
-        self._add_btn.setIconSize(QSize(14, 14))
+        self._add_btn.setStyleSheet(
+            "min-width: 24px; max-width: 24px; min-height: 23px; max-height: 23px; border-radius: 7px;"
+        )
+        self._add_btn.setIcon(svg_icon("plus", "#E5E5E5", 13))
+        self._add_btn.setIconSize(QSize(13, 13))
         self._add_btn.setToolTip("Add a custom GIF URL to Favorites")
         self._add_btn.setCursor(Qt.PointingHandCursor)
         self._add_btn.setFocusPolicy(Qt.NoFocus)
@@ -766,8 +771,8 @@ class GifTab(QWidget):
         self._api_link.setCursor(Qt.PointingHandCursor)
         self._api_link.setFocusPolicy(Qt.NoFocus)
         self._api_link.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #9E9FA8; "
-            "font-size: 11px; text-align: left; padding: 2px 2px 0px 2px; }"
+            "QPushButton { background: transparent; border: none; color: #B4B6BE; "
+            "font-size: 11px; text-align: left; padding: 1px 2px 2px 2px; }"
             "QPushButton:hover { color: #6ACCFB; }"
         )
         self._api_link.clicked.connect(self.open_settings_requested.emit)
@@ -797,8 +802,8 @@ class GifTab(QWidget):
             if not _is_alive(tile):
                 continue
             row = idx // 2
-            tile_top = row * (106 + 8)
-            tile_bot = tile_top + 106
+            tile_top = row * (119 + 9)
+            tile_bot = tile_top + 119
             in_view = (tile_bot >= vis_top) and (tile_top <= vis_bot)
             tile.set_playing(in_view)
 
@@ -918,7 +923,7 @@ class GifTab(QWidget):
         grid = QGridLayout(grid_wrap)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(8)
+        grid.setVerticalSpacing(9)
         grid.setAlignment(Qt.AlignTop)
         vlay.addWidget(grid_wrap)
 
@@ -1014,7 +1019,7 @@ class GifTab(QWidget):
         self._rendered_count = end
         if self._grid_wrap and _is_alive(self._grid_wrap):
             rows = (self._rendered_count + 1) // 2
-            self._grid_wrap.setMinimumHeight(rows * (106 + 8) if rows else 0)
+            self._grid_wrap.setMinimumHeight(rows * (119 + 9) if rows else 0)
         self._sync_visible_movies()
         self._update_footer_controls()
         if start == 0 and self._all_tiles:
@@ -1214,7 +1219,7 @@ class KaomojiTab(QWidget):
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(7)
 
         self._cat_bar = HorizontalPillBar()
         self._cat_btns: Dict[str, QPushButton] = {}
@@ -1276,7 +1281,7 @@ class KaomojiTab(QWidget):
 
         host = QWidget()
         grid = QGridLayout(host)
-        grid.setContentsMargins(0, 2, 6, 10)
+        grid.setContentsMargins(0, 3, 4, 8)
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(8)
         grid.setAlignment(Qt.AlignTop)
@@ -1315,7 +1320,7 @@ class KaomojiTab(QWidget):
             is_full_width = is_divider or (max_line > 19)
 
             if is_multiline:
-                h = max(62, len(lines) * 15 + 18)
+                h = max(69, len(lines) * 14 + 16)
             else:
                 h = 40
 
@@ -1360,9 +1365,9 @@ class KaomojiTab(QWidget):
         self._scroll.setWidget(host)
         self._scroll.verticalScrollBar().setValue(0)
         if self._rendered_items:
-            self._apply_kb_focus(0)
+            self._apply_kb_focus(0, emit_hint=False)
 
-    def _apply_kb_focus(self, new_idx: int) -> None:
+    def _apply_kb_focus(self, new_idx: int, emit_hint: bool = True) -> None:
         if not self._rendered_items:
             return
         new_idx = max(0, min(new_idx, len(self._rendered_items) - 1))
@@ -1379,7 +1384,8 @@ class KaomojiTab(QWidget):
             cur.style().unpolish(cur)
             cur.style().polish(cur)
             self._scroll.ensureWidgetVisible(cur, 12, 20)
-            self.hover_hint.emit(kw)
+            if emit_hint:
+                self.hover_hint.emit(kw)
 
     def move_selection(self, dc: int, dr: int) -> bool:
         if not self._rendered_items:
@@ -1430,14 +1436,16 @@ class SymbolsTab(QWidget):
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(7)
 
         self._cat_bar = HorizontalPillBar()
+        self._cat_bar._lay.setSpacing(2)
         self._cat_btns: Dict[str, QPushButton] = {}
         short_labels = {"Checks & UI": "UI", "Punctuation": "Punct"}
         for cat in ("All", "Recent", *SYMBOL_CATEGORIES.keys()):
             btn = QPushButton(short_labels.get(cat, cat))
             btn.setObjectName("FilterPill")
+            btn.setStyleSheet("padding: 2px 5px;")
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.clicked.connect(lambda _c, c=cat: self._set_category(c))
@@ -1490,7 +1498,7 @@ class SymbolsTab(QWidget):
 
         host = QWidget()
         grid = QGridLayout(host)
-        grid.setContentsMargins(2, 2, 4, 10)
+        grid.setContentsMargins(0, 4, 4, 8)
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(7)
         grid.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
@@ -1509,7 +1517,7 @@ class SymbolsTab(QWidget):
         for idx, (sym, name) in enumerate(items):
             btn = _HoverTileButton(hint=name.title(), text=sym)
             btn.setObjectName("SymbolTile")
-            btn.setFixedSize(46, 42)
+            btn.setFixedSize(48, 50)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.setToolTip(name.title())
@@ -1519,13 +1527,13 @@ class SymbolsTab(QWidget):
             grid.addWidget(btn, idx // cols, idx % cols)
 
         rows = (len(items) + cols - 1) // cols
-        host.setMinimumHeight(rows * (42 + 7) + 14)
+        host.setMinimumHeight(rows * (50 + 7) + 12)
         self._scroll.setWidget(host)
         self._scroll.verticalScrollBar().setValue(0)
         if self._rendered_syms:
-            self._apply_kb_focus(0)
+            self._apply_kb_focus(0, emit_hint=False)
 
-    def _apply_kb_focus(self, new_idx: int) -> None:
+    def _apply_kb_focus(self, new_idx: int, emit_hint: bool = True) -> None:
         if not self._rendered_syms:
             return
         new_idx = max(0, min(new_idx, len(self._rendered_syms) - 1))
@@ -1542,7 +1550,8 @@ class SymbolsTab(QWidget):
             cur.style().unpolish(cur)
             cur.style().polish(cur)
             self._scroll.ensureWidgetVisible(cur, 12, 18)
-            self.hover_hint.emit(name.title())
+            if emit_hint:
+                self.hover_hint.emit(name.title())
 
     def move_selection(self, dc: int, dr: int) -> bool:
         if not self._rendered_syms:

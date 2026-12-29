@@ -25,6 +25,7 @@ from PyQt5.QtGui import (
     QLinearGradient,
     QPainter,
     QPainterPath,
+    QPalette,
     QPen,
     QRadialGradient,
 )
@@ -51,7 +52,7 @@ from .config import ClipFloatConfig, format_hotkey_label
 from .icons import render_svg_pixmap, svg_icon
 from .media_loader import MediaLoader
 from .storage import ClipboardItem, ClipboardStore
-from .styles import ACCENT, APP_QSS, PIN_GOLD
+from .styles import ACCENT, APP_QSS, PIN_GOLD, load_bundled_fonts
 from .ui_cards import ClipboardCard
 from .ui_drawers import DumpDrawer, EditDrawer, ImagePreviewDrawer, SettingsDrawer
 from .ui_tabs import EmojiTab, GifTab, HorizontalPillBar, KaomojiTab, SymbolsTab
@@ -68,8 +69,8 @@ class _HeaderActionButton(QPushButton):
         self._has_badge = False
         self._drawer_active = False
         self.setObjectName("HeaderIconBtn")
-        self.setIcon(svg_icon(icon_name, color="#E4E4E7", size=17))
-        self.setIconSize(QSize(17, 17))
+        self.setIcon(svg_icon(icon_name, color="#F0F0F4", size=19))
+        self.setIconSize(QSize(19, 19))
         self.setToolTip(tooltip)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
@@ -81,7 +82,7 @@ class _HeaderActionButton(QPushButton):
     def set_drawer_active(self, active: bool) -> None:
         self._drawer_active = bool(active)
         self.setProperty("active", "true" if self._drawer_active else "false")
-        self.setIcon(svg_icon(self._icon_name, color="#FFFFFF" if active else "#E4E4E7", size=17))
+        self.setIcon(svg_icon(self._icon_name, color="#FFFFFF" if active else "#F0F0F4", size=19))
         self.style().unpolish(self)
         self.style().polish(self)
         self.update()
@@ -103,21 +104,21 @@ class _HeaderActionButton(QPushButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         if self._drawer_active:
-            pill_w = 20.0
+            pill_w = 22.0
             pill_h = 3.0
             x = (self.width() - pill_w) / 2.0
             y = self.height() - pill_h
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(ACCENT))
+            p.setBrush(QColor("#7CC8F8"))
             p.drawRoundedRect(QRectF(x, y, pill_w, pill_h), 1.5, 1.5)
         if self._has_badge:
-            cx = self.width() - 6.0
-            cy = 6.0
+            cx = self.width() - 5.5
+            cy = 5.5
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#232426"))
-            p.drawEllipse(QRectF(cx - 4.6, cy - 4.6, 9.2, 9.2))
+            p.setBrush(QColor("#222325"))
+            p.drawEllipse(QRectF(cx - 4.4, cy - 4.4, 8.8, 8.8))
             p.setBrush(QColor(ACCENT))
-            p.drawEllipse(QRectF(cx - 3.1, cy - 3.1, 6.2, 6.2))
+            p.drawEllipse(QRectF(cx - 3.0, cy - 3.0, 6.0, 6.0))
         p.end()
 
 
@@ -132,7 +133,7 @@ class _MinimalSizeGrip(QSizeGrip):
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        pen = QPen(QColor(255, 255, 255, 130), 1.35, Qt.SolidLine, Qt.RoundCap)
+        pen = QPen(QColor(255, 255, 255, 175), 1.35, Qt.SolidLine, Qt.RoundCap)
         p.setPen(pen)
         w, h = self.width(), self.height()
         p.drawLine(w - 9, h - 2, w - 2, h - 9)
@@ -152,11 +153,11 @@ class _PrivacyCurtain(QFrame):
         lay = QVBoxLayout(self)
         lay.setAlignment(Qt.AlignCenter)
         lay.setSpacing(10)
-        lay.setContentsMargins(16, 24, 16, 36)
+        lay.setContentsMargins(14, 20, 14, 34)
 
         ico = QLabel()
         ico.setAlignment(Qt.AlignCenter)
-        ico.setPixmap(render_svg_pixmap("eye", ACCENT, 40))
+        ico.setPixmap(render_svg_pixmap("eye", "#74D2FC", 46))
         ico.setStyleSheet("background: transparent; border: none;")
         lay.addWidget(ico)
 
@@ -169,14 +170,15 @@ class _PrivacyCurtain(QFrame):
 
         self._sub = QLabel("Hover or click to reveal clipboard content")
         self._sub.setAlignment(Qt.AlignCenter)
-        self._sub.setWordWrap(True)
+        self._sub.setWordWrap(False)
         self._sub.setStyleSheet(
-            "color: #D2D4DA; font-size: 12.5px; background: transparent; border: none;"
+            "color: #D8DADF; font-size: 12px; font-weight: 400; background: transparent; border: none;"
         )
         lay.addWidget(self._sub)
         self.hide()
 
     def set_reason(self, subtitle: str) -> None:
+        self._sub.setWordWrap(len(subtitle) > 48)
         self._sub.setText(subtitle)
 
     def paintEvent(self, _event) -> None:
@@ -231,15 +233,15 @@ class _MasterTabButton(QPushButton):
         self.setToolTip(tooltip)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setFixedSize(38, 34)
-        self.setIconSize(QSize(19, 19))
+        self.setFixedSize(38, 33)
+        self.setIconSize(QSize(20, 20))
         self.set_active(False)
 
     def set_active(self, active: bool) -> None:
         self._active = active
         self.setProperty("active", "true" if active else "false")
-        color = "#FFFFFF" if active else "#D8D9DE"
-        self.setIcon(svg_icon(self._icon_name, color=color, size=19))
+        color = "#FFFFFF" if active else "#EEEDF2"
+        self.setIcon(svg_icon(self._icon_name, color=color, size=20))
         self.style().unpolish(self)
         self.style().polish(self)
         self.update()
@@ -249,12 +251,12 @@ class _MasterTabButton(QPushButton):
         if self._active:
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing)
-            pill_w = 22.0
+            pill_w = 24.0
             pill_h = 3.0
             x = (self.width() - pill_w) / 2.0
             y = self.height() - pill_h
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(ACCENT))
+            p.setBrush(QColor("#7CC8F8"))
             p.drawRoundedRect(QRectF(x, y, pill_w, pill_h), 1.5, 1.5)
             p.end()
 
@@ -281,55 +283,55 @@ class _FluentContainer(QFrame):
 
         alpha = int(round(self._surface_opacity * 255))
         body_grad = QLinearGradient(0, 0, 0, h)
-        body_grad.setColorAt(0.0, QColor(33, 34, 36, alpha))
-        body_grad.setColorAt(0.18, QColor(27, 28, 30, alpha))
+        body_grad.setColorAt(0.0, QColor(31, 32, 34, alpha))
+        body_grad.setColorAt(0.18, QColor(26, 27, 29, alpha))
         body_grad.setColorAt(1.0, QColor(24, 25, 27, alpha))
         p.fillPath(path, body_grad)
 
         p.save()
         p.setClipPath(path)
 
-        # Elevated liquid-glass header strip (56px)
-        hdr_h = 56.0
+        # Elevated liquid-glass header strip (51px)
+        hdr_h = 51.0
         hdr_grad = QLinearGradient(0, 0, w, 0)
-        hdr_grad.setColorAt(0.0, QColor(58, 59, 62, alpha))
-        hdr_grad.setColorAt(0.32, QColor(38, 39, 41, alpha))
-        hdr_grad.setColorAt(1.0, QColor(29, 30, 32, alpha))
+        hdr_grad.setColorAt(0.0, QColor(54, 55, 58, alpha))
+        hdr_grad.setColorAt(0.28, QColor(36, 37, 39, alpha))
+        hdr_grad.setColorAt(1.0, QColor(28, 29, 31, alpha))
         p.fillRect(QRectF(0.0, 0.0, w, hdr_h), hdr_grad)
 
         # Signature top-left frosted specular glass sheen across bezel & header
-        tl_sheen = QRadialGradient(22.0, 14.0, 185.0)
-        tl_sheen.setColorAt(0.0, QColor(255, 255, 255, int(42 * self._surface_opacity)))
-        tl_sheen.setColorAt(0.42, QColor(255, 255, 255, int(12 * self._surface_opacity)))
+        tl_sheen = QRadialGradient(18.0, 10.0, 165.0)
+        tl_sheen.setColorAt(0.0, QColor(255, 255, 255, int(34 * self._surface_opacity)))
+        tl_sheen.setColorAt(0.42, QColor(255, 255, 255, int(10 * self._surface_opacity)))
         tl_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(QRectF(0.0, 0.0, w, hdr_h + 90.0), tl_sheen)
+        p.fillRect(QRectF(0.0, 0.0, w, hdr_h + 70.0), tl_sheen)
 
         # Subtle bottom-right ambient glass lift
-        br_sheen = QRadialGradient(w - 28.0, h - 14.0, 140.0)
-        br_sheen.setColorAt(0.0, QColor(255, 255, 255, int(14 * self._surface_opacity)))
+        br_sheen = QRadialGradient(w - 24.0, h - 12.0, 120.0)
+        br_sheen.setColorAt(0.0, QColor(255, 255, 255, int(12 * self._surface_opacity)))
         br_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(QRectF(0.0, h - 120.0, w, 120.0), br_sheen)
+        p.fillRect(QRectF(0.0, h - 100.0, w, 100.0), br_sheen)
 
         # Crisp header separator
-        p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+        p.setPen(QPen(QColor(255, 255, 255, 30), 1.0))
         p.drawLine(0, int(hdr_h), int(w), int(hdr_h))
 
-        # Subtle footer strip (36px) with crisp top separator
-        foot_h = 36.0
+        # Subtle footer strip (35px) with crisp top separator
+        foot_h = 35.0
         foot_y = h - foot_h
         p.fillRect(QRectF(0.0, foot_y, w, foot_h), QColor(28, 29, 31, alpha))
-        p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
         p.drawLine(0, int(foot_y), int(w), int(foot_y))
 
         p.restore()
 
-        # Metallic glass gradient outer bezel rim (bright specular top-left, crisp silver edge)
-        rim_grad = QLinearGradient(0, 0, w, h)
-        rim_grad.setColorAt(0.0, QColor(255, 255, 255, 165))
-        rim_grad.setColorAt(0.22, QColor(215, 217, 222, 95))
-        rim_grad.setColorAt(0.60, QColor(150, 154, 162, 65))
-        rim_grad.setColorAt(1.0, QColor(210, 214, 222, 105))
-        p.setPen(QPen(rim_grad, 1.25))
+        # Metallic glass gradient outer bezel rim (bright specular top-left, crisp silver top & bottom)
+        rim_grad = QLinearGradient(0, 0, w * 0.9, h)
+        rim_grad.setColorAt(0.0, QColor(255, 255, 255, 225))
+        rim_grad.setColorAt(0.16, QColor(232, 234, 240, 128))
+        rim_grad.setColorAt(0.55, QColor(155, 159, 166, 76))
+        rim_grad.setColorAt(1.0, QColor(225, 228, 236, 132))
+        p.setPen(QPen(rim_grad, 1.3))
         p.drawPath(path)
         p.end()
 
@@ -408,6 +410,7 @@ class ClipFloatPopup(QWidget):
         self._queue_remaining = 0
         self._queue_total = 0
 
+        load_bundled_fonts()
         self.setWindowTitle("ClipFloat")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -450,21 +453,21 @@ class ClipFloatPopup(QWidget):
         outer.addWidget(self._surface)
 
         surf_lay = QVBoxLayout(self._surface)
-        surf_lay.setContentsMargins(13, 10, 13, 8)
-        surf_lay.setSpacing(12)
+        surf_lay.setContentsMargins(14, 8, 14, 6)
+        surf_lay.setSpacing(8)
 
         # ── Top Liquid-Graphite Master Tab Bar + Utility Controls ─
         self._header_frame = QFrame()
-        self._header_frame.setFixedHeight(38)
+        self._header_frame.setFixedHeight(36)
         self._header_frame.setCursor(Qt.OpenHandCursor)
         hdr = QHBoxLayout(self._header_frame)
         hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(2)
 
         grip = QLabel()
-        grip.setPixmap(render_svg_pixmap("grip", "#B2B4BC", 15))
+        grip.setPixmap(render_svg_pixmap("grip", "#E6E7EC", 18))
         grip.setToolTip("Drag to move")
-        grip.setContentsMargins(0, 0, 4, 0)
+        grip.setContentsMargins(0, 0, 3, 0)
         hdr.addWidget(grip)
 
         self._master_btns: Dict[int, _MasterTabButton] = {}
@@ -485,7 +488,7 @@ class ClipFloatPopup(QWidget):
         # Crisp vertical glass divider separating master tabs from utility icons
         hdr_sep = QFrame()
         hdr_sep.setFixedSize(1, 20)
-        hdr_sep.setStyleSheet("background-color: rgba(255, 255, 255, 0.22); border: none;")
+        hdr_sep.setStyleSheet("background-color: rgba(255, 255, 255, 0.24); border: none;")
         hdr.addWidget(hdr_sep, 0, Qt.AlignVCenter)
 
         hdr.addStretch(1)
@@ -494,11 +497,11 @@ class ClipFloatPopup(QWidget):
         self._dump_btn.clicked.connect(lambda: self.open_dump_drawer())
         hdr.addWidget(self._dump_btn)
 
-        self._pause_btn = self._header_btn("pause", "#E4E4E7", "Pause / resume capture")
+        self._pause_btn = self._header_btn("pause", "#F0F0F4", "Pause / resume capture")
         self._pause_btn.clicked.connect(self._toggle_pause)
         hdr.addWidget(self._pause_btn)
 
-        self._keep_btn = self._header_btn("keep_top", "#E4E4E7", "Keep popup floating on top")
+        self._keep_btn = self._header_btn("keep_top", "#F0F0F4", "Keep popup floating on top")
         self._keep_btn.clicked.connect(self._toggle_keep_open)
         hdr.addWidget(self._keep_btn)
 
@@ -515,22 +518,25 @@ class ClipFloatPopup(QWidget):
         # Page 0: Search Bar + Master Tab Stack
         page_main = QWidget()
         main_lay = QVBoxLayout(page_main)
-        main_lay.setContentsMargins(0, 6, 0, 0)
-        main_lay.setSpacing(11)
+        main_lay.setContentsMargins(0, 5, 0, 0)
+        main_lay.setSpacing(8)
 
         # Fluent Search Bar with crisp vector magnifying glass
         self._search_box = QFrame()
         self._search_box.setObjectName("SearchBox")
         sb_lay = QHBoxLayout(self._search_box)
-        sb_lay.setContentsMargins(10, 2, 6, 2)
-        sb_lay.setSpacing(7)
+        sb_lay.setContentsMargins(11, 0, 6, 0)
+        sb_lay.setSpacing(8)
         search_ico = QLabel()
-        search_ico.setPixmap(render_svg_pixmap("search", "#E4E4E7", 15))
+        search_ico.setPixmap(render_svg_pixmap("search", "#F0F0F4", 16))
         sb_lay.addWidget(search_ico)
 
         self._search = QLineEdit()
         self._search.setObjectName("SearchInput")
         self._search.setPlaceholderText(self.SEARCH_PLACEHOLDERS[0])
+        pal = self._search.palette()
+        pal.setColor(QPalette.PlaceholderText, QColor("#C6C8CE"))
+        self._search.setPalette(pal)
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._on_search_changed)
         self._search.installEventFilter(self)
@@ -545,7 +551,7 @@ class ClipFloatPopup(QWidget):
         clip_tab = QWidget()
         clip_lay = QVBoxLayout(clip_tab)
         clip_lay.setContentsMargins(0, 0, 0, 0)
-        clip_lay.setSpacing(10)
+        clip_lay.setSpacing(7)
 
         filter_bar = HorizontalPillBar()
         self._filter_btns: Dict[str, QPushButton] = {}
@@ -569,22 +575,25 @@ class ClipFloatPopup(QWidget):
         # Sequential Paste Queue status bar (hidden until items are queued)
         self._queue_bar = QFrame()
         self._queue_bar.setObjectName("SelectionBar")
+        self._queue_bar.setFixedHeight(36)
         self._queue_bar.setVisible(False)
         qbl = QHBoxLayout(self._queue_bar)
-        qbl.setContentsMargins(11, 6, 8, 6)
+        qbl.setContentsMargins(11, 4, 7, 4)
         qbl.setSpacing(6)
         self._queue_lbl = QLabel("")
-        self._queue_lbl.setStyleSheet("color: #F4F4F6; font-size: 11.5px; font-weight: 700;")
+        self._queue_lbl.setStyleSheet("color: #F4F4F6; font-size: 12px; font-weight: 600;")
         self._queue_lbl.setMinimumWidth(0)
         qbl.addWidget(self._queue_lbl, 1)
         q_next = QPushButton("Paste Next")
         q_next.setObjectName("WhiteChipBtn")
+        q_next.setFixedHeight(25)
         q_next.setCursor(Qt.PointingHandCursor)
         q_next.setFocusPolicy(Qt.NoFocus)
         q_next.clicked.connect(self.queue_paste_next_requested.emit)
         qbl.addWidget(q_next)
         q_clr = QPushButton("Clear")
         q_clr.setObjectName("ChipBtn")
+        q_clr.setFixedHeight(25)
         q_clr.setCursor(Qt.PointingHandCursor)
         q_clr.setFocusPolicy(Qt.NoFocus)
         q_clr.clicked.connect(self.queue_clear_requested.emit)
@@ -594,12 +603,13 @@ class ClipFloatPopup(QWidget):
         # Multi-select batch bar
         self._sel_bar = QFrame()
         self._sel_bar.setObjectName("SelectionBar")
+        self._sel_bar.setFixedHeight(36)
         self._sel_bar.setVisible(False)
         sbl = QHBoxLayout(self._sel_bar)
-        sbl.setContentsMargins(11, 6, 8, 6)
+        sbl.setContentsMargins(11, 4, 7, 4)
         sbl.setSpacing(5)
         self._sel_lbl = QLabel("0 selected")
-        self._sel_lbl.setStyleSheet("color: #F4F4F6; font-size: 11.5px; font-weight: 700;")
+        self._sel_lbl.setStyleSheet("color: #F4F4F6; font-size: 12px; font-weight: 600;")
         sbl.addWidget(self._sel_lbl)
         sbl.addStretch(1)
         for label, cb in (
@@ -611,6 +621,7 @@ class ClipFloatPopup(QWidget):
         ):
             b = QPushButton(label)
             b.setObjectName("ChipBtn")
+            b.setFixedHeight(25)
             if label == "Delete":
                 b.setProperty("danger", "true")
             b.setCursor(Qt.PointingHandCursor)
@@ -628,8 +639,8 @@ class ClipFloatPopup(QWidget):
         self._cards_host = QWidget()
         self._cards_host.setMinimumWidth(0)
         self._cards_lay = QVBoxLayout(self._cards_host)
-        self._cards_lay.setContentsMargins(0, 2, 6, 6)
-        self._cards_lay.setSpacing(9)
+        self._cards_lay.setContentsMargins(0, 2, 4, 4)
+        self._cards_lay.setSpacing(7)
         self._cards_lay.addStretch(1)
         self._scroll.setWidget(self._cards_host)
         clip_lay.addWidget(self._scroll, 1)
@@ -706,7 +717,7 @@ class ClipFloatPopup(QWidget):
 
         # ── Footer Bar (fixed-width safe: toast replaces right hint, never widens window!) ─
         footer_row = QHBoxLayout()
-        footer_row.setContentsMargins(2, 6, 0, 0)
+        footer_row.setContentsMargins(2, 5, 0, 1)
         footer_row.setSpacing(6)
 
         self._footer_lbl = QLabel("0 / 50")
@@ -731,7 +742,7 @@ class ClipFloatPopup(QWidget):
         footer_row.addWidget(self._toast_wrap, 1)
 
         self._hint_lbl = QLabel("")
-        self._hint_lbl.setObjectName("MetaLabel")
+        self._hint_lbl.setObjectName("FooterHint")
         self._hint_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self._hint_lbl.setMinimumWidth(0)
         self._hint_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -755,8 +766,8 @@ class ClipFloatPopup(QWidget):
     def _header_btn(icon_name: str, color: str, tooltip: str) -> QPushButton:
         btn = QPushButton()
         btn.setObjectName("HeaderIconBtn")
-        btn.setIcon(svg_icon(icon_name, color=color, size=17))
-        btn.setIconSize(QSize(17, 17))
+        btn.setIcon(svg_icon(icon_name, color=color, size=19))
+        btn.setIconSize(QSize(19, 19))
         btn.setToolTip(tooltip)
         btn.setCursor(Qt.PointingHandCursor)
         btn.setFocusPolicy(Qt.NoFocus)
@@ -767,7 +778,8 @@ class ClipFloatPopup(QWidget):
         self._dump_btn.setToolTip(
             f"Dump everything at once  (Ctrl+D here · {dump_hk} anywhere)"
         )
-        if self._active_master_tab == self.TAB_CLIPBOARD:
+        in_drawer = self._stack.currentIndex() != self.PAGE_MAIN
+        if self._active_master_tab == self.TAB_CLIPBOARD or in_drawer:
             if self._queue_remaining > 0:
                 self._hint_lbl.setText(f"Enter: Paste · {dump_hk}: Next ({self._queue_remaining})")
             else:
@@ -907,7 +919,7 @@ class ClipFloatPopup(QWidget):
     def _layout_privacy_curtain(self) -> None:
         if hasattr(self, "_privacy_curtain"):
             self._privacy_curtain.setGeometry(
-                1, 57, max(0, self._surface.width() - 2), max(0, self._surface.height() - 58)
+                1, 52, max(0, self._surface.width() - 2), max(0, self._surface.height() - 53)
             )
             self._privacy_curtain.raise_()
 
@@ -1049,7 +1061,7 @@ class ClipFloatPopup(QWidget):
                     "No matches found" if query.strip() else "Clipboard is empty — copy anything to start!"
                 )
                 empty.setAlignment(Qt.AlignCenter)
-                empty.setStyleSheet("color: #8A8A8A; font-size: 13px; padding: 48px 16px;")
+                empty.setStyleSheet("color: #D8DADF; font-size: 13px; padding: 48px 16px;")
                 empty.setWordWrap(True)
                 self._cards_lay.addWidget(empty)
                 self._cards_lay.addStretch(1)
@@ -1274,11 +1286,14 @@ class ClipFloatPopup(QWidget):
         item = self.store.get_item(item_id)
         if not item:
             return
+        self._active_master_tab = self.TAB_CLIPBOARD
         self._dump_btn.set_drawer_active(False)
         self._settings_btn.set_drawer_active(False)
         self._sync_master_tabs()
         self._edit_drawer.load_item(item)
         self._stack.setCurrentIndex(self.PAGE_EDIT)
+        self._update_footer()
+        self._update_hints()
 
     def _on_card_label(self, item_id: int) -> None:
         item = self.store.get_item(item_id)
@@ -1322,11 +1337,14 @@ class ClipFloatPopup(QWidget):
         item = self.store.get_item(item_id)
         if not item:
             return
+        self._active_master_tab = self.TAB_CLIPBOARD
         self._dump_btn.set_drawer_active(False)
         self._settings_btn.set_drawer_active(False)
         self._sync_master_tabs()
         self._img_drawer.load_item(item, self.store.resolve_blob_path(item))
         self._stack.setCurrentIndex(self.PAGE_IMG_PREVIEW)
+        self._update_footer()
+        self._update_hints()
 
     def _on_edit_saved(self, item_id: int, new_text: str, paste_after: bool) -> None:
         if not new_text.strip():
@@ -1354,6 +1372,17 @@ class ClipFloatPopup(QWidget):
         self._dump_btn.set_drawer_active(False)
         self._settings_btn.set_drawer_active(False)
         self._sync_master_tabs()
+        self._update_hints()
+        if self._active_master_tab == self.TAB_CLIPBOARD:
+            self._update_footer()
+        else:
+            labels = {
+                self.TAB_EMOJI: "Emoji",
+                self.TAB_GIF: "GIFs",
+                self.TAB_KAOMOJI: "Kaomoji & ASCII",
+                self.TAB_SYMBOLS: "Symbols",
+            }
+            self._footer_lbl.setText(labels.get(self._active_master_tab, ""))
         self._sync_gif_playback()
         self._search.setFocus()
 
@@ -1367,6 +1396,8 @@ class ClipFloatPopup(QWidget):
             btn.set_active(False)
         self._dump_btn.set_drawer_active(True)
         self._settings_btn.set_drawer_active(False)
+        self._update_footer()
+        self._update_hints()
         self._sync_gif_playback()
 
     def open_settings_drawer(self) -> None:
@@ -1380,12 +1411,14 @@ class ClipFloatPopup(QWidget):
             btn.set_active(False)
         self._settings_btn.set_drawer_active(True)
         self._dump_btn.set_drawer_active(False)
+        self._update_footer()
+        self._update_hints()
         self._sync_gif_playback()
 
     def _toggle_pause(self) -> None:
         self.paused = not self.paused
         self._pause_btn.setIcon(
-            svg_icon("play" if self.paused else "pause", PIN_GOLD if self.paused else "#E4E4E7", 17)
+            svg_icon("play" if self.paused else "pause", PIN_GOLD if self.paused else "#F0F0F4", 18)
         )
         self._pause_btn.setProperty("paused", "true" if self.paused else "false")
         self._pause_btn.style().unpolish(self._pause_btn)
@@ -1397,7 +1430,7 @@ class ClipFloatPopup(QWidget):
 
     def _toggle_keep_open(self) -> None:
         self.keep_open = not self.keep_open
-        self._keep_btn.setIcon(svg_icon("keep_top", ACCENT if self.keep_open else "#E4E4E7", 17))
+        self._keep_btn.setIcon(svg_icon("keep_top", "#8AD8FF" if self.keep_open else "#F0F0F4", 19))
         self._keep_btn.setProperty("keepActive", "true" if self.keep_open else "false")
         self._keep_btn.style().unpolish(self._keep_btn)
         self._keep_btn.style().polish(self._keep_btn)

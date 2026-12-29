@@ -892,16 +892,26 @@ class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt5.QtCore import QPoint, QPointF, Qt
         from PyQt5.QtGui import QWheelEvent
+        import re
+        from PyQt5.QtGui import QFontDatabase
         from PyQt5.QtWidgets import QApplication
         from clipfloat.media_loader import MediaLoader
-        from clipfloat.styles import APP_QSS
+        from clipfloat.styles import APP_QSS, load_bundled_fonts
         from clipfloat.ui_popup import ClipFloatPopup
 
-        # Verify thicker vertical scrollbar styling in QSS
-        self.assertIn("width: 12px;", APP_QSS)
+        # Verify Graphite floating vertical scrollbar & strict integer px QSS font sizes
+        self.assertIn("width: 10px;", APP_QSS)
         self.assertIn("QScrollBar::handle:vertical:pressed", APP_QSS)
+        self.assertIsNone(
+            re.search(r"font-size:\s*\d+\.\d+px", APP_QSS),
+            "Qt5 QSS ignores fractional px font sizes — use integer px only",
+        )
 
         app = QApplication.instance() or QApplication([])
+        load_bundled_fonts()
+        fams = set(QFontDatabase().families())
+        self.assertIn("Inter", fams)
+        self.assertIn("JetBrains Mono", fams)
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             store = ClipboardStore(db_path=base / "w.db", blobs_dir=base / "blobs")

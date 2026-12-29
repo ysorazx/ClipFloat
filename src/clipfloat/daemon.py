@@ -52,7 +52,7 @@ from .hotkey_manager import register_dump_hotkey, register_gnome_hotkey
 from .icons import render_svg_pixmap
 from .media_loader import MediaLoader
 from .storage import ClipboardItem, ClipboardStore
-from .styles import ACCENT, SUCCESS
+from .styles import ACCENT, SUCCESS, load_bundled_fonts
 from .ui_popup import ClipFloatPopup
 from .updater import UpdateCheckResult, apply_https_update, check_for_updates
 from .x11_bridge import X11Bridge, compute_popup_position, is_matching_app
@@ -193,6 +193,7 @@ class ClipFloatDaemon(QObject):
     def __init__(self, app: QApplication) -> None:
         super().__init__()
         self.app = app
+        load_bundled_fonts()
         self.config = ClipFloatConfig.load()
         self.store = ClipboardStore()
         self.x11 = X11Bridge()
