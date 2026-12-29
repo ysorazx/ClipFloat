@@ -7,10 +7,11 @@ import threading
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QUrl, pyqtSignal
+from PyQt5.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QUrl, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
     QDesktopServices,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -137,9 +138,59 @@ class _ScrollSafeComboBox(QComboBox):
         _paint_combo_chevron(self)
 
 
+class _PreviewScrollFade(QWidget):
+    """Subtle top & bottom scroll-edge fade overlay inside DumpPreview."""
+
+    def __init__(self, editor: QPlainTextEdit) -> None:
+        vp = editor.viewport()
+        super().__init__(vp)
+        self._editor = editor
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setGeometry(vp.rect())
+        vp.installEventFilter(self)
+        sb = editor.verticalScrollBar()
+        sb.valueChanged.connect(self.update)
+        sb.rangeChanged.connect(self.update)
+        self.raise_()
+        self.show()
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self._editor.viewport() and event.type() == QEvent.Resize:
+            self.setGeometry(obj.rect())
+            self.raise_()
+        return False
+
+    def paintEvent(self, _event) -> None:
+        sb = self._editor.verticalScrollBar()
+        mx = sb.maximum()
+        if mx <= 0:
+            return
+        val = sb.value()
+        w, h = float(self.width()), float(self.height())
+        if w <= 0 or h <= 0:
+            return
+        p = QPainter(self)
+        p.setPen(Qt.NoPen)
+        if val > 0:
+            fh = min(16.0, h * 0.25)
+            g = QLinearGradient(0, 0, 0, fh)
+            g.setColorAt(0.0, QColor(29, 30, 32, 225))
+            g.setColorAt(1.0, QColor(29, 30, 32, 0))
+            p.fillRect(QRectF(0.0, 0.0, w, fh), g)
+        if val < mx:
+            fh = min(18.0, h * 0.25)
+            g = QLinearGradient(0, h - fh, 0, h)
+            g.setColorAt(0.0, QColor(29, 30, 32, 0))
+            g.setColorAt(1.0, QColor(29, 30, 32, 230))
+            p.fillRect(QRectF(0.0, h - fh, w, fh), g)
+        p.end()
+
+
 def _drawer_header(title: str, on_back: Callable[[], None]) -> QHBoxLayout:
     row = QHBoxLayout()
-    row.setContentsMargins(0, 1, 0, 4)
+    row.setContentsMargins(0, 0, 0, 2)
     row.setSpacing(10)
     back = QPushButton("Back")
     back.setObjectName("SecondaryBtn")
@@ -198,24 +249,33 @@ class DumpDrawer(QFrame):
 
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(2, 0, 2, 2)
-        lay.setSpacing(5)
+        lay.setContentsMargins(2, 10, 2, 10)
+        lay.setSpacing(7)
 
         lay.addLayout(_drawer_header("Dump Everything at Once", self.back_requested.emit))
 
         self._hotkey_tip = QLabel("")
         self._hotkey_tip.setObjectName("MetaLabel")
-        self._hotkey_tip.setStyleSheet("color: #BCBEC6; font-size: 11px;")
+        self._hotkey_tip.setStyleSheet("color: #B8BAC2; font-size: 11px;")
         self._hotkey_tip.setWordWrap(True)
         lay.addWidget(self._hotkey_tip)
 
-        # Scope
-        scope_lbl = QLabel("WHAT TO DUMP")
-        scope_lbl.setObjectName("SectionTitle")
-        lay.addWidget(scope_lbl)
+        # Clean grouped option block: Scope, Order, Separator + Custom
+        def _opt_group(title: str) -> tuple[QVBoxLayout, QHBoxLayout]:
+            grp = QVBoxLayout()
+            grp.setContentsMargins(0, 2, 0, 0)
+            grp.setSpacing(4)
+            lbl = QLabel(title)
+            lbl.setObjectName("SectionTitle")
+            grp.addWidget(lbl)
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            grp.addLayout(row)
+            return grp, row
 
-        scope_row = QHBoxLayout()
-        scope_row.setSpacing(6)
+        # Scope
+        scope_grp, scope_row = _opt_group("WHAT TO DUMP")
         for key, label in (
             ("all", "All"),
             ("filtered", "Filtered"),
@@ -224,66 +284,64 @@ class DumpDrawer(QFrame):
         ):
             btn = QPushButton(label)
             btn.setObjectName("ChipBtn")
+            btn.setFixedHeight(24)
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(lambda _c, k=key: self._set_scope(k))
             self._scope_btns[key] = btn
             scope_row.addWidget(btn)
         scope_row.addStretch(1)
-        lay.addLayout(scope_row)
+        lay.addLayout(scope_grp)
 
         # Order
-        order_lbl = QLabel("ORDER")
-        order_lbl.setObjectName("SectionTitle")
-        lay.addWidget(order_lbl)
-
-        order_row = QHBoxLayout()
-        order_row.setSpacing(6)
+        order_grp, order_row = _opt_group("ORDER")
         for key, label in (
             ("oldest_first", "Oldest → Newest"),
             ("newest_first", "Newest → Oldest"),
         ):
             btn = QPushButton(label)
             btn.setObjectName("ChipBtn")
+            btn.setFixedHeight(24)
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(lambda _c, k=key: self._set_order(k))
             self._order_btns[key] = btn
             order_row.addWidget(btn)
         order_row.addStretch(1)
-        lay.addLayout(order_row)
+        lay.addLayout(order_grp)
 
-        # Separator
-        sep_lbl = QLabel("SEPARATOR")
-        sep_lbl.setObjectName("SectionTitle")
-        lay.addWidget(sep_lbl)
-
-        sep_row = QHBoxLayout()
-        sep_row.setSpacing(5)
+        # Separator + Custom
+        sep_grp, sep_row = _opt_group("SEPARATOR")
         for label, sep_val in self.SEP_PRESETS:
             btn = QPushButton(label)
             btn.setObjectName("ChipBtn")
+            btn.setFixedHeight(24)
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(lambda _c, s=sep_val: self._set_preset_sep(s))
             self._sep_btns[sep_val] = btn
             sep_row.addWidget(btn)
         sep_row.addStretch(1)
-        lay.addLayout(sep_row)
 
         custom_row = QHBoxLayout()
+        custom_row.setContentsMargins(0, 2, 0, 0)
         custom_row.setSpacing(8)
         c_lbl = QLabel("Custom:")
-        c_lbl.setStyleSheet("color: #D2D4DA; font-size: 11px; font-weight: 500;")
+        c_lbl.setStyleSheet("color: #C8CAD2; font-size: 11px; font-weight: 500;")
         custom_row.addWidget(c_lbl)
         self._custom_sep = QLineEdit(encode_escape_separator(self._separator))
         self._custom_sep.setObjectName("DrawerInput")
-        self._custom_sep.setFixedHeight(30)
+        self._custom_sep.setFixedHeight(28)
+        self._custom_sep.setStyleSheet("border: 1px solid rgba(133, 132, 132, 0.72);")
         self._custom_sep.setPlaceholderText(r"e.g. \n  or  \t  or   --- ")
         self._custom_sep.textEdited.connect(self._on_custom_sep_edited)
         custom_row.addWidget(self._custom_sep, 1)
-        lay.addLayout(custom_row)
+        sep_grp.addLayout(custom_row)
+        lay.addLayout(sep_grp)
 
         # Preview
+        prev_grp = QVBoxLayout()
+        prev_grp.setContentsMargins(0, 3, 0, 0)
+        prev_grp.setSpacing(5)
         prev_hdr = QHBoxLayout()
-        prev_hdr.setContentsMargins(0, 2, 0, 0)
+        prev_hdr.setContentsMargins(0, 0, 0, 0)
         p_lbl = QLabel("LIVE PREVIEW")
         p_lbl.setObjectName("SectionTitle")
         prev_hdr.addWidget(p_lbl)
@@ -291,27 +349,33 @@ class DumpDrawer(QFrame):
         self._stats_lbl = QLabel("0 items")
         self._stats_lbl.setStyleSheet("color: #BCBEC6; font-size: 11px;")
         prev_hdr.addWidget(self._stats_lbl)
-        lay.addLayout(prev_hdr)
+        prev_grp.addLayout(prev_hdr)
 
         self._preview = QPlainTextEdit()
         self._preview.setObjectName("DumpPreview")
         self._preview.setReadOnly(True)
-        self._preview.setMinimumHeight(104)
-        lay.addWidget(self._preview, 1)
+        self._preview.setMinimumHeight(88)
+        self._preview_fade = _PreviewScrollFade(self._preview)
+        prev_grp.addWidget(self._preview, 1)
 
         self._img_note = QLabel("")
-        self._img_note.setStyleSheet("color: #B4B6BE; font-size: 11px; padding: 2px 0px 3px 0px;")
+        self._img_note.setStyleSheet("color: #AEB0B8; font-size: 11px; padding: 1px 0px 2px 0px;")
         self._img_note.setWordWrap(True)
         self._img_note.setMinimumWidth(0)
         self._img_note.setVisible(False)
-        lay.addWidget(self._img_note)
+        prev_grp.addWidget(self._img_note)
+        lay.addLayout(prev_grp, 1)
 
-        # Action buttons — 2 clean rows so all 4 buttons fit comfortably inside 412px width
+        # Action buttons — balanced 2-row Graphite CTA grid with crisp bottom clearance
+        act_wrap = QVBoxLayout()
+        act_wrap.setContentsMargins(0, 2, 0, 0)
+        act_wrap.setSpacing(7)
+
         act_row_top = QHBoxLayout()
         act_row_top.setSpacing(8)
         self._paste_btn = QPushButton("Paste All")
         self._paste_btn.setObjectName("PrimaryBtn")
-        self._paste_btn.setFixedHeight(35)
+        self._paste_btn.setFixedHeight(34)
         self._paste_btn.setIcon(svg_icon("bolt", ACCENT_TEXT, 14))
         self._paste_btn.setIconSize(QSize(14, 14))
         self._paste_btn.setCursor(Qt.PointingHandCursor)
@@ -320,19 +384,19 @@ class DumpDrawer(QFrame):
 
         self._copy_btn = QPushButton("Copy All")
         self._copy_btn.setObjectName("SecondaryBtn")
-        self._copy_btn.setFixedHeight(35)
+        self._copy_btn.setFixedHeight(34)
         self._copy_btn.setIcon(svg_icon("copy", "#F2F2F5", 14))
         self._copy_btn.setIconSize(QSize(14, 14))
         self._copy_btn.setCursor(Qt.PointingHandCursor)
         self._copy_btn.clicked.connect(self.trigger_copy_all)
         act_row_top.addWidget(self._copy_btn, 2)
-        lay.addLayout(act_row_top)
+        act_wrap.addLayout(act_row_top)
 
         act_row_bot = QHBoxLayout()
         act_row_bot.setSpacing(8)
         self._queue_btn = QPushButton("Queue 1×1")
         self._queue_btn.setObjectName("SecondaryBtn")
-        self._queue_btn.setFixedHeight(33)
+        self._queue_btn.setFixedHeight(32)
         self._queue_btn.setIcon(svg_icon("dump", "#F2F2F5", 14))
         self._queue_btn.setIconSize(QSize(14, 14))
         self._queue_btn.setToolTip("Load items into FIFO Paste Queue — Win+Alt+V pastes them one field at a time")
@@ -342,7 +406,7 @@ class DumpDrawer(QFrame):
 
         self._export_btn = QPushButton("Export")
         self._export_btn.setObjectName("SecondaryBtn")
-        self._export_btn.setFixedHeight(33)
+        self._export_btn.setFixedHeight(32)
         self._export_btn.setIcon(svg_icon("download", "#F2F2F5", 14))
         self._export_btn.setIconSize(QSize(14, 14))
         self._export_btn.setCursor(Qt.PointingHandCursor)
@@ -350,7 +414,8 @@ class DumpDrawer(QFrame):
             lambda: self.export_requested.emit(self._scope, self._separator, self._order)
         )
         act_row_bot.addWidget(self._export_btn, 1)
-        lay.addLayout(act_row_bot)
+        act_wrap.addLayout(act_row_bot)
+        lay.addLayout(act_wrap)
 
     def refresh(self, selected_count: int = 0, force_scope: Optional[str] = None) -> None:
         self._selected_count = selected_count
@@ -439,7 +504,7 @@ class DumpDrawer(QFrame):
         self._stats_lbl.setText(f"{text_count} text items · {len(joined):,} chars")
         if img_count > 0:
             self._img_note.setText(
-                f"Note: {img_count} image(s) skipped for text paste — use Export to save images too."
+                f"Note: {img_count} image(s) skipped — use Export to save images too."
             )
             self._img_note.setVisible(True)
         else:
@@ -502,8 +567,8 @@ class SettingsDrawer(QFrame):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(2, 0, 2, 2)
-        outer.setSpacing(6)
+        outer.setContentsMargins(2, 10, 2, 6)
+        outer.setSpacing(8)
         outer.addLayout(_drawer_header("Settings", self.back_requested.emit))
 
         scroll = QScrollArea()
@@ -1297,8 +1362,8 @@ class EditDrawer(QFrame):
         super().__init__(parent)
         self._item_id: int = -1
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(12)
+        lay.setContentsMargins(2, 10, 2, 10)
+        lay.setSpacing(10)
         lay.addLayout(_drawer_header("Edit Snippet", self.back_requested.emit))
 
         self._editor = QPlainTextEdit()
@@ -1403,7 +1468,7 @@ class ImagePreviewDrawer(QFrame):
         super().__init__(parent)
         self._item_id: int = -1
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(2, 0, 2, 2)
+        lay.setContentsMargins(2, 10, 2, 10)
         lay.setSpacing(10)
         lay.addLayout(_drawer_header("Image Preview", self.back_requested.emit))
 

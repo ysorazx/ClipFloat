@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from PyQt5.QtCore import QRectF, QSize, Qt, QUrl, pyqtSignal
+from PyQt5.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QUrl, pyqtSignal
 from PyQt5.QtGui import QColor, QDesktopServices, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QFrame,
@@ -187,6 +187,8 @@ class ClipboardCard(QFrame):
         self._multi_selected = multi_selected
         self._selection_mode = selection_mode
         self._hovered = False
+        self._is_plain_text_card = False
+        self._actions_anim: Optional[QPropertyAnimation] = None
 
         self.setObjectName("ClipboardCard")
         self.setCursor(Qt.PointingHandCursor)
@@ -428,21 +430,22 @@ class ClipboardCard(QFrame):
             if has_badges:
                 content_col.addWidget(preview)
             else:
-                # Hover/select tools sit cleanly ABOVE plain-text content so hovering NEVER pushes text right!
-                tools_row = QHBoxLayout()
-                tools_row.setContentsMargins(0, 0, 0, 0)
-                tools_row.setSpacing(0)
-                tools_row.addStretch(1)
-                tools_row.addWidget(self._actions_box, 0, Qt.AlignTop | Qt.AlignRight)
-                content_col.addLayout(tools_row)
-
+                # Sleek right-side glide: left edge stays 100% static & zero vertical jump;
+                # only the right end of text smoothly makes room as the action toolbar glides in!
+                self._is_plain_text_card = True
                 plain_row = QHBoxLayout()
                 plain_row.setContentsMargins(0, 0, 0, 0)
-                plain_row.setSpacing(8)
+                plain_row.setSpacing(6)
                 plain_row.addWidget(preview, 1)
                 plain_row.addWidget(self._pinned_indicator, 0, Qt.AlignTop | Qt.AlignRight)
                 plain_row.addWidget(self._index_lbl, 0, Qt.AlignTop | Qt.AlignRight)
+                plain_row.addWidget(self._actions_box, 0, Qt.AlignTop | Qt.AlignRight)
                 content_col.addLayout(plain_row)
+
+                self._actions_anim = QPropertyAnimation(self._actions_box, b"maximumWidth", self)
+                self._actions_anim.setDuration(135)
+                self._actions_anim.setEasingCurve(QEasingCurve.OutCubic)
+                self._actions_anim.finished.connect(self._on_actions_anim_finished)
 
         # Metadata footer line inside card (omitted for FILE and IMAGE which show it inline)
         if self.item.item_type not in ("file", "image"):
@@ -505,8 +508,15 @@ class ClipboardCard(QFrame):
             p.drawRoundedRect(QRectF(8.0, 9.0, 3.0, bar_h), 1.5, 1.5)
             p.end()
 
-    def _sync_action_visibility(self) -> None:
+    def _on_actions_anim_finished(self) -> None:
+        if self._is_plain_text_card and self._actions_box.maximumWidth() == 0:
+            self._actions_box.setVisible(False)
+
+    def _sync_action_visibility(self, animate: bool = False) -> None:
         if self._selection_mode:
+            if self._actions_anim is not None:
+                self._actions_anim.stop()
+                self._actions_box.setMaximumWidth(0)
             self._actions_box.setVisible(False)
             if self._img_eye_btn is not None:
                 self._img_eye_btn.setVisible(True)
@@ -516,7 +526,28 @@ class ClipboardCard(QFrame):
             return
 
         show_actions = self._hovered or self._highlighted
-        self._actions_box.setVisible(show_actions)
+        if self._is_plain_text_card and self._actions_anim is not None:
+            target_w = max(116, self._actions_box.sizeHint().width()) if show_actions else 0
+            self._actions_anim.stop()
+            if animate and self.isVisible():
+                if show_actions:
+                    if not self._actions_box.isVisible():
+                        self._actions_box.setMaximumWidth(0)
+                        self._actions_box.setVisible(True)
+                    start_w = self._actions_box.maximumWidth()
+                    if start_w > target_w:
+                        start_w = 0
+                else:
+                    start_w = self._actions_box.width() if self._actions_box.isVisible() else 0
+                self._actions_anim.setStartValue(start_w)
+                self._actions_anim.setEndValue(target_w)
+                self._actions_anim.start()
+            else:
+                self._actions_box.setMaximumWidth(target_w)
+                self._actions_box.setVisible(show_actions)
+        else:
+            self._actions_box.setVisible(show_actions)
+
         if self._img_eye_btn is not None:
             self._img_eye_btn.setVisible(not show_actions)
         self._pinned_indicator.setVisible(self.item.pinned and not show_actions)
@@ -530,7 +561,7 @@ class ClipboardCard(QFrame):
         self.setProperty("highlighted", "true" if highlighted else "false")
         self.style().unpolish(self)
         self.style().polish(self)
-        self._sync_action_visibility()
+        self._sync_action_visibility(animate=True)
         self.update()
 
     def set_multi_selected(self, selected: bool, selection_mode: bool) -> None:
@@ -542,18 +573,18 @@ class ClipboardCard(QFrame):
         self.setProperty("multiSelected", "true" if selected else "false")
         self.style().unpolish(self)
         self.style().polish(self)
-        self._sync_action_visibility()
+        self._sync_action_visibility(animate=False)
         self.update()
 
     def enterEvent(self, event) -> None:
         self._hovered = True
-        self._sync_action_visibility()
+        self._sync_action_visibility(animate=True)
         self.hover_entered.emit(self.item.id)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
         self._hovered = False
-        self._sync_action_visibility()
+        self._sync_action_visibility(animate=True)
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:

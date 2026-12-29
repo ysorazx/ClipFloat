@@ -16,11 +16,13 @@ from PyQt5.QtCore import (
     QSize,
     Qt,
     QTimer,
+    pyqtProperty,
     pyqtSignal,
 )
 from PyQt5.QtGui import (
     QColor,
     QCursor,
+    QFont,
     QKeyEvent,
     QLinearGradient,
     QPainter,
@@ -60,6 +62,62 @@ from .updater import UpdateCheckResult
 from .x11_bridge import X11Bridge, compute_popup_position
 
 
+class _ScrollEdgeFadeOverlay(QWidget):
+    """Sleek mouse-transparent top & bottom fade overlay on scrollable viewports."""
+
+    def __init__(self, scroll_area: QScrollArea, top_h: int = 18, bot_h: int = 22) -> None:
+        vp = scroll_area.viewport()
+        super().__init__(vp)
+        self._scroll = scroll_area
+        self._top_h = top_h
+        self._bot_h = bot_h
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setGeometry(vp.rect())
+        vp.installEventFilter(self)
+        sb = scroll_area.verticalScrollBar()
+        sb.valueChanged.connect(self.update)
+        sb.rangeChanged.connect(self.update)
+        self.raise_()
+        self.show()
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self._scroll.viewport() and event.type() == QEvent.Resize:
+            self.setGeometry(obj.rect())
+            self.raise_()
+        return False
+
+    def paintEvent(self, _event) -> None:
+        sb = self._scroll.verticalScrollBar()
+        mx = sb.maximum()
+        if mx <= 0:
+            return
+        val = sb.value()
+        w, h = float(self.width()), float(self.height())
+        if w <= 0 or h <= 0:
+            return
+        p = QPainter(self)
+        p.setPen(Qt.NoPen)
+        if val > 0:
+            fade_h = min(float(self._top_h), h * 0.25)
+            alpha = min(225, int(225 * min(1.0, val / 18.0)))
+            g = QLinearGradient(0, 0, 0, fade_h)
+            g.setColorAt(0.0, QColor(25, 26, 28, alpha))
+            g.setColorAt(0.55, QColor(25, 26, 28, int(alpha * 0.42)))
+            g.setColorAt(1.0, QColor(25, 26, 28, 0))
+            p.fillRect(QRectF(0.0, 0.0, w, fade_h), g)
+        if val < mx:
+            fade_h = min(float(self._bot_h), h * 0.25)
+            alpha = min(230, int(230 * min(1.0, (mx - val) / 18.0)))
+            g = QLinearGradient(0, h - fade_h, 0, h)
+            g.setColorAt(0.0, QColor(24, 25, 27, 0))
+            g.setColorAt(0.48, QColor(24, 25, 27, int(alpha * 0.48)))
+            g.setColorAt(1.0, QColor(24, 25, 27, alpha))
+            p.fillRect(QRectF(0.0, h - fade_h, w, fade_h), g)
+        p.end()
+
+
 class _HeaderActionButton(QPushButton):
     """Header utility icon button with Graphite active bottom cyan pill & optional update badge."""
 
@@ -69,8 +127,8 @@ class _HeaderActionButton(QPushButton):
         self._has_badge = False
         self._drawer_active = False
         self.setObjectName("HeaderIconBtn")
-        self.setIcon(svg_icon(icon_name, color="#F0F0F4", size=19))
-        self.setIconSize(QSize(19, 19))
+        self.setIcon(svg_icon(icon_name, color="#F0F0F4", size=21))
+        self.setIconSize(QSize(21, 21))
         self.setToolTip(tooltip)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
@@ -82,7 +140,7 @@ class _HeaderActionButton(QPushButton):
     def set_drawer_active(self, active: bool) -> None:
         self._drawer_active = bool(active)
         self.setProperty("active", "true" if self._drawer_active else "false")
-        self.setIcon(svg_icon(self._icon_name, color="#FFFFFF" if active else "#F0F0F4", size=19))
+        self.setIcon(svg_icon(self._icon_name, color="#FFFFFF" if active else "#F0F0F4", size=21))
         self.style().unpolish(self)
         self.style().polish(self)
         self.update()
@@ -142,50 +200,90 @@ class _MinimalSizeGrip(QSizeGrip):
 
 
 class _PrivacyCurtain(QFrame):
-    """Full-body frosted Liquid Graphite glass curtain shielding clipboard content."""
+    """Full-body frosted Liquid Graphite glass curtain with smooth native opacity fade (no nested QGraphicsEffect)."""
 
     reveal_requested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setStyleSheet("QFrame { background: transparent; border: none; }")
-        lay = QVBoxLayout(self)
-        lay.setAlignment(Qt.AlignCenter)
-        lay.setSpacing(10)
-        lay.setContentsMargins(14, 20, 14, 34)
+        self._title_text = "Privacy Shield Active"
+        self._sub_text = "Hover or click to reveal clipboard content"
+        self._eye_pix = render_svg_pixmap("eye", "#74D2FC", 46)
+        self._curtain_opacity = 0.0
+        self._fading_out = False
 
-        ico = QLabel()
-        ico.setAlignment(Qt.AlignCenter)
-        ico.setPixmap(render_svg_pixmap("eye", "#74D2FC", 46))
-        ico.setStyleSheet("background: transparent; border: none;")
-        lay.addWidget(ico)
-
-        self._title = QLabel("Privacy Shield Active")
-        self._title.setAlignment(Qt.AlignCenter)
-        self._title.setStyleSheet(
-            "color: #FFFFFF; font-size: 16px; font-weight: 700; background: transparent; border: none;"
-        )
-        lay.addWidget(self._title)
-
-        self._sub = QLabel("Hover or click to reveal clipboard content")
-        self._sub.setAlignment(Qt.AlignCenter)
-        self._sub.setWordWrap(False)
-        self._sub.setStyleSheet(
-            "color: #D8DADF; font-size: 12px; font-weight: 400; background: transparent; border: none;"
-        )
-        lay.addWidget(self._sub)
+        self._fade_anim = QPropertyAnimation(self, b"curtain_opacity", self)
+        self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade_anim.finished.connect(self._on_fade_finished)
         self.hide()
 
+    def _get_curtain_opacity(self) -> float:
+        return self._curtain_opacity
+
+    def _set_curtain_opacity(self, val: float) -> None:
+        self._curtain_opacity = max(0.0, min(1.0, float(val)))
+        self.update()
+
+    curtain_opacity = pyqtProperty(float, fget=_get_curtain_opacity, fset=_set_curtain_opacity)
+
     def set_reason(self, subtitle: str) -> None:
-        self._sub.setWordWrap(len(subtitle) > 48)
-        self._sub.setText(subtitle)
+        self._sub_text = subtitle
+        self.update()
+
+    def fade_in(self, subtitle: str, animate: bool = True) -> None:
+        self._sub_text = subtitle
+        self._fading_out = False
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
+        self._fade_anim.stop()
+        if not self.isVisible():
+            self._curtain_opacity = 0.0 if animate else 1.0
+            self.show()
+        self.raise_()
+        if animate:
+            self._fade_anim.setDuration(180)
+            self._fade_anim.setStartValue(self._curtain_opacity)
+            self._fade_anim.setEndValue(1.0)
+            self._fade_anim.start()
+        else:
+            self._curtain_opacity = 1.0
+            self.update()
+
+    def fade_out(self, animate: bool = True) -> None:
+        if not self.isVisible():
+            self._fading_out = False
+            self._curtain_opacity = 0.0
+            return
+        self._fading_out = True
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._fade_anim.stop()
+        if animate:
+            self._fade_anim.setDuration(140)
+            self._fade_anim.setStartValue(self._curtain_opacity)
+            self._fade_anim.setEndValue(0.0)
+            self._fade_anim.start()
+        else:
+            self._curtain_opacity = 0.0
+            self.hide()
+            self._fading_out = False
+
+    def _on_fade_finished(self) -> None:
+        if self._fading_out and self._curtain_opacity <= 0.01:
+            self.hide()
+            self._fading_out = False
 
     def paintEvent(self, _event) -> None:
+        if self._curtain_opacity <= 0.005:
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setOpacity(self._curtain_opacity)
+
         w, h = float(self.width()), float(self.height())
-        r = 16.5
+        r = 16.0
         path = QPainterPath()
         # Flush straight top edge right under header divider, smooth rounded bottom matching outer shell
         path.moveTo(0.0, 0.0)
@@ -209,6 +307,25 @@ class _PrivacyCurtain(QFrame):
         sheen.setColorAt(0.45, QColor(255, 255, 255, 10))
         sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
         p.fillPath(path, sheen)
+
+        # Centered cyan eye + bold title + subtitle painted cleanly in the same opacity pass
+        cy = h * 0.44
+        ew = self._eye_pix.width() / self._eye_pix.devicePixelRatio()
+        eh = self._eye_pix.height() / self._eye_pix.devicePixelRatio()
+        p.drawPixmap(int(round((w - ew) / 2.0)), int(round(cy - eh - 6.0)), self._eye_pix)
+
+        title_font = QFont("Inter", 12, QFont.Bold)
+        title_font.setPixelSize(16)
+        p.setFont(title_font)
+        p.setPen(QColor("#FFFFFF"))
+        p.drawText(QRectF(16.0, cy + 4.0, w - 32.0, 26.0), Qt.AlignCenter, self._title_text)
+
+        sub_font = QFont("Inter", 10, QFont.Normal)
+        sub_font.setPixelSize(12)
+        p.setFont(sub_font)
+        p.setPen(QColor("#D8DADF"))
+        flags = Qt.AlignHCenter | Qt.AlignTop | (Qt.TextWordWrap if len(self._sub_text) > 48 else 0)
+        p.drawText(QRectF(20.0, cy + 34.0, w - 40.0, 44.0), flags, self._sub_text)
 
         # Crisp two-line resize grip hint at bottom-right
         p.setPen(QPen(QColor(255, 255, 255, 130), 1.35, Qt.SolidLine, Qt.RoundCap))
@@ -235,15 +352,15 @@ class _MasterTabButton(QPushButton):
         self.setToolTip(tooltip)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setFixedSize(38, 33)
-        self.setIconSize(QSize(20, 20))
+        self.setFixedSize(41, 35)
+        self.setIconSize(QSize(21, 21))
         self.set_active(False)
 
     def set_active(self, active: bool) -> None:
         self._active = active
         self.setProperty("active", "true" if active else "false")
         color = "#FFFFFF" if active else "#EEEDF2"
-        self.setIcon(svg_icon(self._icon_name, color=color, size=20))
+        self.setIcon(svg_icon(self._icon_name, color=color, size=21))
         self.style().unpolish(self)
         self.style().polish(self)
         self.update()
@@ -279,9 +396,10 @@ class _FluentContainer(QFrame):
         p.setRenderHint(QPainter.Antialiasing)
 
         w, h = float(self.width()), float(self.height())
-        rect = QRectF(0.75, 0.75, w - 1.5, h - 1.5)
+        # Inset by 1.75px so the subtle outward feathered border halo fades softly into the backdrop
+        rect = QRectF(1.75, 1.75, w - 3.5, h - 3.5)
         path = QPainterPath()
-        path.addRoundedRect(rect, 17.0, 17.0)
+        path.addRoundedRect(rect, 16.5, 16.5)
 
         alpha = int(round(self._surface_opacity * 255))
         # Deep obsidian matte graphite base (RGB 23,24,26)
@@ -291,7 +409,6 @@ class _FluentContainer(QFrame):
         p.setClipPath(path)
 
         # Signature ClipFloat Graphite full-shell top-left silver-white studio glass bloom:
-        # Pixel-matched to 01-Clipboard.png: (6,6)=112 -> (6,58)=62 -> (6,144)=41 -> (6,290)=33 -> right=24
         broad_bloom = QRadialGradient(0.0, 0.0, 320.0)
         broad_bloom.setColorAt(0.0, QColor(118, 119, 122, int(116 * self._surface_opacity)))
         broad_bloom.setColorAt(0.22, QColor(90, 91, 94, int(78 * self._surface_opacity)))
@@ -310,12 +427,12 @@ class _FluentContainer(QFrame):
         # Subtle header horizontal top gloss (y=0..52)
         hdr_h = 52.0
         hdr_gloss = QLinearGradient(0, 0, w, hdr_h)
-        hdr_gloss.setColorAt(0.0, QColor(255, 255, 255, int(22 * self._surface_opacity)))
-        hdr_gloss.setColorAt(0.45, QColor(255, 255, 255, int(10 * self._surface_opacity)))
-        hdr_gloss.setColorAt(1.0, QColor(255, 255, 255, int(6 * self._surface_opacity)))
+        hdr_gloss.setColorAt(0.0, QColor(255, 255, 255, int(20 * self._surface_opacity)))
+        hdr_gloss.setColorAt(0.45, QColor(255, 255, 255, int(9 * self._surface_opacity)))
+        hdr_gloss.setColorAt(1.0, QColor(255, 255, 255, int(5 * self._surface_opacity)))
         p.fillRect(QRectF(0.0, 0.0, w, hdr_h), hdr_gloss)
 
-        # Subtle footer ambient glass lift (RGB 30..34) + soft bottom-right specular bloom (RGB 44..48)
+        # Subtle footer ambient glass lift (RGB 30..34) + soft bottom-right specular bloom
         foot_h = 35.0
         foot_y = h - foot_h
         foot_grad = QLinearGradient(0, foot_y, w, h)
@@ -330,39 +447,60 @@ class _FluentContainer(QFrame):
         br_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
         p.fillRect(QRectF(w * 0.45, h - 115.0, w * 0.55, 115.0), br_sheen)
 
-        # Gradient header divider at y=52 (brighter silver on left RGB 90 -> mid 70 -> right 59)
+        # Exact #454646 graphite header divider between master menu & search bar
         hdr_sep_grad = QLinearGradient(0, hdr_h, w, hdr_h)
-        hdr_sep_grad.setColorAt(0.0, QColor(102, 102, 104, 210))
-        hdr_sep_grad.setColorAt(0.45, QColor(74, 74, 76, 200))
-        hdr_sep_grad.setColorAt(1.0, QColor(62, 63, 65, 195))
+        hdr_sep_grad.setColorAt(0.0, QColor("#505151"))
+        hdr_sep_grad.setColorAt(0.42, QColor("#454646"))
+        hdr_sep_grad.setColorAt(1.0, QColor("#3E3F3F"))
         p.setPen(QPen(hdr_sep_grad, 1.0))
         p.drawLine(0, int(hdr_h), int(w), int(hdr_h))
 
-        # Crisp footer top divider
-        p.setPen(QPen(QColor(255, 255, 255, 32), 1.0))
+        # Crisp footer top divider matching #454646 grade
+        p.setPen(QPen(QColor(69, 70, 70, 200), 1.0))
         p.drawLine(0, int(foot_y), int(w), int(foot_y))
 
         p.restore()
 
-        # Studio-lit top & bottom metallic silver bezel rim (pixel-matched: Top=220, Bot=196, Sides=78)
-        p.setPen(QPen(QColor(82, 84, 88, 230), 1.25))
+        # Concentric feathered outward fade strokes around the outer glass bezel rim
+        outer_halo2 = QPainterPath()
+        outer_halo2.addRoundedRect(rect.adjusted(-1.5, -1.5, 1.5, 1.5), 18.0, 18.0)
+        halo2_grad = QLinearGradient(0, 0, 0, h)
+        halo2_grad.setColorAt(0.00, QColor(220, 222, 226, 26))
+        halo2_grad.setColorAt(0.14, QColor(120, 122, 126, 10))
+        halo2_grad.setColorAt(0.86, QColor(120, 122, 126, 10))
+        halo2_grad.setColorAt(1.00, QColor(200, 202, 208, 24))
+        p.setPen(QPen(halo2_grad, 1.0))
+        p.drawPath(outer_halo2)
+
+        outer_halo1 = QPainterPath()
+        outer_halo1.addRoundedRect(rect.adjusted(-0.75, -0.75, 0.75, 0.75), 17.25, 17.25)
+        halo1_grad = QLinearGradient(0, 0, 0, h)
+        halo1_grad.setColorAt(0.00, QColor(226, 228, 232, 68))
+        halo1_grad.setColorAt(0.12, QColor(135, 137, 142, 26))
+        halo1_grad.setColorAt(0.88, QColor(135, 137, 142, 26))
+        halo1_grad.setColorAt(1.00, QColor(206, 208, 212, 62))
+        p.setPen(QPen(halo1_grad, 1.0))
+        p.drawPath(outer_halo1)
+
+        # Core studio-lit top & bottom metallic silver bezel rim
+        p.setPen(QPen(QColor(82, 84, 88, 225), 1.15))
         p.drawPath(path)
 
         tb_rim = QLinearGradient(0, 0, 0, h)
-        tb_rim.setColorAt(0.00, QColor(228, 229, 230, 245))
-        tb_rim.setColorAt(0.06, QColor(175, 176, 180, 145))
+        tb_rim.setColorAt(0.00, QColor(224, 225, 226, 238))
+        tb_rim.setColorAt(0.06, QColor(172, 174, 178, 138))
         tb_rim.setColorAt(0.18, QColor(86, 88, 92, 0))
         tb_rim.setColorAt(0.84, QColor(86, 88, 92, 0))
-        tb_rim.setColorAt(0.95, QColor(168, 170, 174, 150))
-        tb_rim.setColorAt(1.00, QColor(206, 207, 210, 238))
-        p.setPen(QPen(tb_rim, 1.3))
+        tb_rim.setColorAt(0.95, QColor(166, 168, 172, 142))
+        tb_rim.setColorAt(1.00, QColor(202, 204, 208, 230))
+        p.setPen(QPen(tb_rim, 1.2))
         p.drawPath(path)
 
         tl_rim = QRadialGradient(14.0, 14.0, 110.0)
-        tl_rim.setColorAt(0.0, QColor(242, 243, 245, 210))
-        tl_rim.setColorAt(0.55, QColor(205, 206, 210, 95))
+        tl_rim.setColorAt(0.0, QColor(240, 241, 243, 195))
+        tl_rim.setColorAt(0.55, QColor(200, 202, 206, 88))
         tl_rim.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.setPen(QPen(tl_rim, 1.35))
+        p.setPen(QPen(tl_rim, 1.25))
         p.drawPath(path)
         p.end()
 
@@ -462,6 +600,11 @@ class ClipFloatPopup(QWidget):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self._clear_toast)
 
+        # Debounce timer so brief edge grazes don't flicker the Pin-on-Top privacy fade
+        self._curtain_leave_timer = QTimer(self)
+        self._curtain_leave_timer.setSingleShot(True)
+        self._curtain_leave_timer.timeout.connect(self._on_pinned_leave_timeout)
+
         self._shield_tick = 0
         self._shield_revealed_tool = ""
         self._shield_timer = QTimer(self)
@@ -485,22 +628,22 @@ class ClipFloatPopup(QWidget):
         outer.addWidget(self._surface)
 
         surf_lay = QVBoxLayout(self._surface)
-        surf_lay.setContentsMargins(14, 8, 14, 6)
-        surf_lay.setSpacing(8)
+        surf_lay.setContentsMargins(14, 7, 14, 6)
+        surf_lay.setSpacing(7)
 
         # ── Top Liquid-Graphite Master Tab Bar + Utility Controls ─
         self._header_frame = QFrame()
-        self._header_frame.setFixedHeight(36)
+        self._header_frame.setFixedHeight(38)
         self._header_frame.setCursor(Qt.OpenHandCursor)
         hdr = QHBoxLayout(self._header_frame)
         hdr.setContentsMargins(0, 0, 0, 0)
-        hdr.setSpacing(2)
+        hdr.setSpacing(3)
 
         grip = QLabel()
-        grip.setPixmap(render_svg_pixmap("grip", "#E6E7EC", 18))
+        grip.setPixmap(render_svg_pixmap("grip", "#D8D9DE", 18))
         grip.setToolTip("Drag to move")
-        grip.setContentsMargins(0, 0, 3, 0)
-        hdr.addWidget(grip)
+        grip.setContentsMargins(0, 0, 4, 0)
+        hdr.addWidget(grip, 0, Qt.AlignVCenter)
 
         self._master_btns: Dict[int, _MasterTabButton] = {}
         for tab_idx, icon_name, tip in (
@@ -513,33 +656,33 @@ class ClipFloatPopup(QWidget):
             tbtn = _MasterTabButton(icon_name, tip)
             tbtn.clicked.connect(lambda _c, idx=tab_idx: self.switch_master_tab(idx))
             self._master_btns[tab_idx] = tbtn
-            hdr.addWidget(tbtn)
+            hdr.addWidget(tbtn, 0, Qt.AlignVCenter)
 
         hdr.addStretch(1)
 
         # Crisp vertical glass divider separating master tabs from utility icons
         hdr_sep = QFrame()
-        hdr_sep.setFixedSize(1, 20)
-        hdr_sep.setStyleSheet("background-color: rgba(255, 255, 255, 0.24); border: none;")
+        hdr_sep.setFixedSize(1, 21)
+        hdr_sep.setStyleSheet("background-color: #4A4B4C; border: none;")
         hdr.addWidget(hdr_sep, 0, Qt.AlignVCenter)
 
         hdr.addStretch(1)
 
         self._dump_btn = _HeaderActionButton("dump", "")
         self._dump_btn.clicked.connect(lambda: self.open_dump_drawer())
-        hdr.addWidget(self._dump_btn)
+        hdr.addWidget(self._dump_btn, 0, Qt.AlignVCenter)
 
         self._pause_btn = self._header_btn("pause", "#F0F0F4", "Pause / resume capture")
         self._pause_btn.clicked.connect(self._toggle_pause)
-        hdr.addWidget(self._pause_btn)
+        hdr.addWidget(self._pause_btn, 0, Qt.AlignVCenter)
 
-        self._keep_btn = self._header_btn("keep_top", "#F0F0F4", "Keep popup floating on top")
+        self._keep_btn = self._header_btn("keep_top", "#F0F0F4", "Keep popup floating on top (auto-masks when unhovered)")
         self._keep_btn.clicked.connect(self._toggle_keep_open)
-        hdr.addWidget(self._keep_btn)
+        hdr.addWidget(self._keep_btn, 0, Qt.AlignVCenter)
 
         self._settings_btn = _HeaderActionButton("settings", "Settings & History Limit (Ctrl+,)")
         self._settings_btn.clicked.connect(self.open_settings_drawer)
-        hdr.addWidget(self._settings_btn)
+        hdr.addWidget(self._settings_btn, 0, Qt.AlignVCenter)
 
         surf_lay.addWidget(self._header_frame)
 
@@ -547,27 +690,27 @@ class ClipFloatPopup(QWidget):
         self._stack = QStackedWidget()
         surf_lay.addWidget(self._stack, 1)
 
-        # Page 0: Search Bar + Master Tab Stack (exact Graphite vertical rhythm: 12px -> 31px -> 12px)
+        # Page 0: Search Bar + Master Tab Stack (exact Graphite vertical rhythm: 12px -> 34px -> 12px)
         page_main = QWidget()
         main_lay = QVBoxLayout(page_main)
         main_lay.setContentsMargins(0, 12, 0, 0)
         main_lay.setSpacing(12)
 
-        # Fluent Search Bar with crisp vector magnifying glass
+        # Fluent Search Bar matching reference icon size (17px), spacing (12px) & #858484 subtle gray rim
         self._search_box = QFrame()
         self._search_box.setObjectName("SearchBox")
         sb_lay = QHBoxLayout(self._search_box)
-        sb_lay.setContentsMargins(12, 0, 6, 0)
-        sb_lay.setSpacing(9)
+        sb_lay.setContentsMargins(13, 0, 6, 0)
+        sb_lay.setSpacing(12)
         search_ico = QLabel()
-        search_ico.setPixmap(render_svg_pixmap("search", "#E8E9EE", 15))
+        search_ico.setPixmap(render_svg_pixmap("search", "#C8C8CC", 17))
         sb_lay.addWidget(search_ico)
 
         self._search = QLineEdit()
         self._search.setObjectName("SearchInput")
         self._search.setPlaceholderText(self.SEARCH_PLACEHOLDERS[0])
         pal = self._search.palette()
-        pal.setColor(QPalette.PlaceholderText, QColor("#C6C8CE"))
+        pal.setColor(QPalette.PlaceholderText, QColor("#C6C7CC"))
         self._search.setPalette(pal)
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._on_search_changed)
@@ -606,11 +749,14 @@ class ClipFloatPopup(QWidget):
             filter_bar.add_widget(btn)
         clip_lay.addWidget(filter_bar)
 
-        # Sequential Paste Queue status bar (hidden until items are queued)
+        # Sequential Paste Queue status bar (right margin synced with clipboard cards width)
+        self._queue_bar_wrap = QWidget()
+        self._queue_bar_wrap_lay = QHBoxLayout(self._queue_bar_wrap)
+        self._queue_bar_wrap_lay.setContentsMargins(0, 0, 4, 0)
+        self._queue_bar_wrap_lay.setSpacing(0)
         self._queue_bar = QFrame()
         self._queue_bar.setObjectName("SelectionBar")
         self._queue_bar.setFixedHeight(32)
-        self._queue_bar.setVisible(False)
         qbl = QHBoxLayout(self._queue_bar)
         qbl.setContentsMargins(11, 3, 6, 3)
         qbl.setSpacing(6)
@@ -632,18 +778,23 @@ class ClipFloatPopup(QWidget):
         q_clr.setFocusPolicy(Qt.NoFocus)
         q_clr.clicked.connect(self.queue_clear_requested.emit)
         qbl.addWidget(q_clr)
-        clip_lay.addWidget(self._queue_bar)
+        self._queue_bar_wrap_lay.addWidget(self._queue_bar)
+        self._queue_bar_wrap.setVisible(False)
+        clip_lay.addWidget(self._queue_bar_wrap)
 
-        # Multi-select batch bar
+        # Multi-select batch bar (aligned cleanly with clipboard cards + Cancel button)
+        self._sel_bar_wrap = QWidget()
+        self._sel_bar_wrap_lay = QHBoxLayout(self._sel_bar_wrap)
+        self._sel_bar_wrap_lay.setContentsMargins(0, 0, 4, 0)
+        self._sel_bar_wrap_lay.setSpacing(0)
         self._sel_bar = QFrame()
         self._sel_bar.setObjectName("SelectionBar")
         self._sel_bar.setFixedHeight(32)
-        self._sel_bar.setVisible(False)
         sbl = QHBoxLayout(self._sel_bar)
-        sbl.setContentsMargins(11, 3, 6, 3)
-        sbl.setSpacing(5)
+        sbl.setContentsMargins(10, 3, 6, 3)
+        sbl.setSpacing(4)
         self._sel_lbl = QLabel("0 selected")
-        self._sel_lbl.setStyleSheet("color: #F4F4F6; font-size: 12px; font-weight: 600;")
+        self._sel_lbl.setStyleSheet("color: #F4F4F6; font-size: 11px; font-weight: 600;")
         sbl.addWidget(self._sel_lbl)
         sbl.addStretch(1)
         for label, cb in (
@@ -651,24 +802,29 @@ class ClipFloatPopup(QWidget):
             ("Queue", self._queue_selected),
             ("Pin", self._pin_selected),
             ("Delete", self._delete_selected),
-            ("Clear", self._clear_selection),
+            ("Cancel", self._clear_selection),
         ):
             b = QPushButton(label)
             b.setObjectName("ChipBtn")
             b.setFixedHeight(23)
             if label == "Delete":
                 b.setProperty("danger", "true")
+            elif label == "Cancel":
+                b.setToolTip("Cancel selection (Esc)")
             b.setCursor(Qt.PointingHandCursor)
             b.setFocusPolicy(Qt.NoFocus)
             b.clicked.connect(cb)
             sbl.addWidget(b)
-        clip_lay.addWidget(self._sel_bar)
+        self._sel_bar_wrap_lay.addWidget(self._sel_bar)
+        self._sel_bar_wrap.setVisible(False)
+        clip_lay.addWidget(self._sel_bar_wrap)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFocusPolicy(Qt.NoFocus)
         self._scroll.verticalScrollBar().valueChanged.connect(self._on_cards_scroll_changed)
+        self._scroll.verticalScrollBar().rangeChanged.connect(self._sync_bar_right_margins)
 
         self._cards_host = QWidget()
         self._cards_host.setMinimumWidth(0)
@@ -677,6 +833,7 @@ class ClipFloatPopup(QWidget):
         self._cards_lay.setSpacing(7)
         self._cards_lay.addStretch(1)
         self._scroll.setWidget(self._cards_host)
+        self._cards_fade = _ScrollEdgeFadeOverlay(self._scroll, top_h=18, bot_h=22)
         clip_lay.addWidget(self._scroll, 1)
         self._tab_stack.addWidget(clip_tab)
 
@@ -804,8 +961,8 @@ class ClipFloatPopup(QWidget):
     def _header_btn(icon_name: str, color: str, tooltip: str) -> QPushButton:
         btn = QPushButton()
         btn.setObjectName("HeaderIconBtn")
-        btn.setIcon(svg_icon(icon_name, color=color, size=19))
-        btn.setIconSize(QSize(19, 19))
+        btn.setIcon(svg_icon(icon_name, color=color, size=21))
+        btn.setIconSize(QSize(21, 21))
         btn.setToolTip(tooltip)
         btn.setCursor(Qt.PointingHandCursor)
         btn.setFocusPolicy(Qt.NoFocus)
@@ -957,21 +1114,24 @@ class ClipFloatPopup(QWidget):
     def _layout_privacy_curtain(self) -> None:
         if hasattr(self, "_privacy_curtain"):
             self._privacy_curtain.setGeometry(
-                1, 52, max(0, self._surface.width() - 2), max(0, self._surface.height() - 53)
+                2, 52, max(0, self._surface.width() - 4), max(0, self._surface.height() - 54)
             )
             self._privacy_curtain.raise_()
 
-    def _show_privacy_curtain(self, reason: str) -> None:
+    def _show_privacy_curtain(self, reason: str, animate: bool = True) -> None:
         self._layout_privacy_curtain()
-        self._privacy_curtain.set_reason(reason)
-        self._privacy_curtain.show()
-        self._privacy_curtain.raise_()
+        self._privacy_curtain.fade_in(reason, animate=animate)
 
-    def _reveal_privacy_curtain(self) -> None:
-        self._privacy_curtain.hide()
+    def _reveal_privacy_curtain(self, animate: bool = True) -> None:
+        self._curtain_leave_timer.stop()
+        self._privacy_curtain.fade_out(animate=animate)
         tool = self.x11.detect_active_screenshot_tool() if self.config.anti_screenshot else None
         if tool:
             self._shield_revealed_tool = tool
+
+    def _on_pinned_leave_timeout(self) -> None:
+        if self.keep_open and self.isVisible() and not self._modal_open and not self.underMouse():
+            self._show_privacy_curtain("Hover or click to reveal clipboard content", animate=True)
 
     def _sync_anti_screenshot_guard(self, on_open: bool = False) -> None:
         if not self.config.anti_screenshot or not self.isVisible():
@@ -1018,8 +1178,9 @@ class ClipFloatPopup(QWidget):
 
     def hideEvent(self, event) -> None:
         self._shield_timer.stop()
+        self._curtain_leave_timer.stop()
         if hasattr(self, "_privacy_curtain"):
-            self._privacy_curtain.hide()
+            self._privacy_curtain.fade_out(animate=False)
         self._gif_tab.set_animations_active(False)
         self._dump_drawer.clear_buffers()
         self._edit_drawer.clear_buffers()
@@ -1045,10 +1206,18 @@ class ClipFloatPopup(QWidget):
 
     # ── Clipboard Data Refresh & Rendering ────────────────────────
 
+    def _sync_bar_right_margins(self, *_args) -> None:
+        """Align Queue & Selection bars pixel-for-pixel with the right edge of clipboard cards."""
+        sb = self._scroll.verticalScrollBar()
+        right_pad = 14 if sb.maximum() > 0 else 4
+        self._queue_bar_wrap_lay.setContentsMargins(0, 0, right_pad, 0)
+        self._sel_bar_wrap_lay.setContentsMargins(0, 0, right_pad, 0)
+
     def set_queue_state(self, remaining: int, total: int) -> None:
         self._queue_remaining = max(0, int(remaining))
         self._queue_total = max(0, int(total))
-        self._queue_bar.setVisible(self._queue_remaining > 0)
+        self._queue_bar_wrap.setVisible(self._queue_remaining > 0)
+        self._sync_bar_right_margins()
         if self._queue_remaining > 0:
             hk = format_hotkey_label(self.config.dump_hotkey)
             self._queue_lbl.setText(f"Queue: {self._queue_remaining} left · {hk} pops next")
@@ -1261,7 +1430,8 @@ class ClipFloatPopup(QWidget):
 
     def _update_selection_bar(self) -> None:
         cnt = len(self._selected_ids)
-        self._sel_bar.setVisible(cnt > 0)
+        self._sel_bar_wrap.setVisible(cnt > 0)
+        self._sync_bar_right_margins()
         self._sel_lbl.setText(f"{cnt} selected")
 
     def _clear_selection(self) -> None:
@@ -1462,7 +1632,7 @@ class ClipFloatPopup(QWidget):
     def _toggle_pause(self) -> None:
         self.paused = not self.paused
         self._pause_btn.setIcon(
-            svg_icon("play" if self.paused else "pause", PIN_GOLD if self.paused else "#F0F0F4", 18)
+            svg_icon("play" if self.paused else "pause", PIN_GOLD if self.paused else "#F0F0F4", 20)
         )
         self._pause_btn.setProperty("paused", "true" if self.paused else "false")
         self._pause_btn.style().unpolish(self._pause_btn)
@@ -1474,15 +1644,19 @@ class ClipFloatPopup(QWidget):
 
     def _toggle_keep_open(self) -> None:
         self.keep_open = not self.keep_open
-        self._keep_btn.setIcon(svg_icon("keep_top", "#8AD8FF" if self.keep_open else "#F0F0F4", 19))
+        self._keep_btn.setIcon(svg_icon("keep_top", "#8AD8FF" if self.keep_open else "#F0F0F4", 21))
         self._keep_btn.setProperty("keepActive", "true" if self.keep_open else "false")
         self._keep_btn.style().unpolish(self._keep_btn)
         self._keep_btn.style().polish(self._keep_btn)
-        if self.keep_open and hasattr(self, "_privacy_curtain") and self._privacy_curtain.isVisible():
-            if not (self.config.anti_screenshot and self.x11.detect_active_screenshot_tool()):
-                self._privacy_curtain.hide()
+        if not self.keep_open:
+            self._curtain_leave_timer.stop()
+            if hasattr(self, "_privacy_curtain") and self._privacy_curtain.isVisible():
+                if not (self.config.anti_screenshot and self.x11.detect_active_screenshot_tool()):
+                    self._privacy_curtain.fade_out(animate=True)
         self.raise_()
-        self.show_toast("Pinned open" if self.keep_open else "Auto-dismiss enabled")
+        self.show_toast(
+            "Pinned on top · Hover to peek" if self.keep_open else "Auto-dismiss enabled"
+        )
 
     # ── Dump All Logic ────────────────────────────────────────────
 
@@ -1774,24 +1948,29 @@ class ClipFloatPopup(QWidget):
             self.config.window_height = h
 
     def enterEvent(self, event) -> None:
-        if (
-            self.config.anti_screenshot
-            and hasattr(self, "_privacy_curtain")
-            and self._privacy_curtain.isVisible()
-            and not self.x11.detect_active_screenshot_tool()
-        ):
-            self._privacy_curtain.hide()
+        self._curtain_leave_timer.stop()
+        if hasattr(self, "_privacy_curtain") and self._privacy_curtain.isVisible():
+            blocked_by_tool = self.config.anti_screenshot and bool(
+                self.x11.detect_active_screenshot_tool()
+            )
+            if not blocked_by_tool:
+                self._privacy_curtain.fade_out(animate=True)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
+        if self.keep_open and self.isVisible() and not self._modal_open:
+            self._curtain_leave_timer.start(150)
         super().leaveEvent(event)
 
     def changeEvent(self, event) -> None:
         if event.type() == QEvent.ActivationChange:
             if not self.isActiveWindow() and self.isVisible() and not self._modal_open:
-                # When Keep-on-Top is enabled, NEVER auto-dismiss or cover the popup on clicks outside!
+                # When Keep-on-Top is enabled, NEVER close the popup; smoothly cover if unhovered!
                 if self.keep_open:
-                    pass
+                    if not self.underMouse():
+                        self._show_privacy_curtain(
+                            "Hover or click to reveal clipboard content", animate=True
+                        )
                 elif self.config.anti_screenshot and (time.monotonic() - self._shown_at) > 0.12:
                     self.dismiss()
                 elif (time.monotonic() - self._shown_at) > 0.22:

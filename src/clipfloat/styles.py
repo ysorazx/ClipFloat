@@ -53,11 +53,20 @@ QWidget {{
     font-size: 12px;
 }}
 
+QToolTip {{
+    background-color: #242528;
+    color: #F4F4F6;
+    border: 1px solid #525356;
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-size: 11px;
+}}
+
 /* ── Master Top Navigation Tabs (Liquid Graphite Glass) ── */
 QPushButton#MasterTabBtn {{
     background-color: transparent;
     border: 1px solid transparent;
-    border-radius: 9px;
+    border-radius: 10px;
     padding: 0px 0px 2px 0px;
     color: {TEXT_SECONDARY};
 }}
@@ -80,11 +89,11 @@ QPushButton#MasterTabBtn[active="true"] {{
 QPushButton#HeaderIconBtn {{
     background-color: transparent;
     border: 1px solid transparent;
-    border-radius: 8px;
-    min-width: 33px;
-    max-width: 33px;
-    min-height: 31px;
-    max-height: 31px;
+    border-radius: 9px;
+    min-width: 34px;
+    max-width: 34px;
+    min-height: 34px;
+    max-height: 34px;
     padding: 0px;
 }}
 QPushButton#HeaderIconBtn:hover {{
@@ -108,17 +117,17 @@ QPushButton#HeaderIconBtn[paused="true"] {{
     border: 1px solid rgba(255, 255, 255, 0.20);
 }}
 
-/* ── Search Input (Recessed Graphite Glass Well — pure white/silver rim, no blue) ── */
+/* ── Search Input (Recessed Graphite Glass Well — subtle #858484 gray rim) ── */
 QFrame#SearchBox {{
-    background-color: rgba(21, 22, 24, 0.94);
-    border: 1px solid rgba(255, 255, 255, 0.30);
+    background-color: rgba(20, 21, 23, 0.94);
+    border: 1px solid rgba(133, 132, 132, 0.72);
     border-radius: 9px;
-    min-height: 31px;
-    max-height: 31px;
+    min-height: 34px;
+    max-height: 34px;
 }}
 QFrame#SearchBox[focused="true"] {{
-    background-color: rgba(19, 20, 22, 0.97);
-    border: 1px solid rgba(255, 255, 255, 0.46);
+    background-color: rgba(18, 19, 21, 0.97);
+    border: 1px solid #858484;
 }}
 QLineEdit#SearchInput {{
     background: transparent;
@@ -216,10 +225,10 @@ QPlainTextEdit#DumpPreview QScrollBar:vertical {{
     border-radius: 3px;
 }}
 
-/* ── Sub-filter Full-Rounded Monochrome Glass Pills ── */
+/* ── Sub-filter Full-Rounded Monochrome Glass Pills (exact #484848 unselected rim) ── */
 QPushButton#FilterPill {{
-    background-color: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.20);
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid #484848;
     border-radius: 10px;
     color: #E2E3E8;
     font-size: 11px;
@@ -228,8 +237,8 @@ QPushButton#FilterPill {{
     min-height: 16px;
 }}
 QPushButton#FilterPill:hover {{
-    background-color: rgba(255, 255, 255, 0.12);
-    border: 1px solid rgba(255, 255, 255, 0.32);
+    background-color: rgba(255, 255, 255, 0.11);
+    border: 1px solid #6C6C70;
     color: #FFFFFF;
 }}
 QPushButton#FilterPill[active="true"] {{
@@ -312,17 +321,17 @@ QPushButton#SecondaryBtn:hover {{
 }}
 
 QPushButton#ChipBtn {{
-    background-color: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.20);
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid #484848;
     border-radius: 11px;
     color: #E4E5EA;
     font-size: 11px;
     font-weight: 500;
-    padding: 3px 10px;
+    padding: 3px 11px;
 }}
 QPushButton#ChipBtn:hover {{
-    background-color: rgba(255, 255, 255, 0.14);
-    border: 1px solid rgba(255, 255, 255, 0.32);
+    background-color: rgba(255, 255, 255, 0.13);
+    border: 1px solid #6C6C70;
     color: #FFFFFF;
 }}
 QPushButton#ChipBtn[active="true"] {{
@@ -527,12 +536,12 @@ QFrame#SelectionBar {{
 }}
 QFrame#SelectionBar QPushButton#ChipBtn {{
     border-radius: 7px;
-    padding: 3px 8px;
+    padding: 2px 7px;
     font-size: 11px;
 }}
 QFrame#SelectionBar QPushButton#WhiteChipBtn {{
     border-radius: 7px;
-    padding: 3px 10px;
+    padding: 2px 9px;
     font-size: 11px;
 }}
 

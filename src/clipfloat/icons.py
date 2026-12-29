@@ -24,18 +24,18 @@ _SVG_PATHS: Dict[str, str] = {
         '<circle cx="14.8" cy="9.8" r="1.0" fill="{color}" stroke="none"/>'
     ),
     "gif": (
-        '<rect x="2.0" y="4.8" width="20.0" height="14.4" rx="3.2" stroke-width="1.75"/>'
-        '<path d="M9.8 9.8C9.2 9.0 8.2 8.7 7.1 9.1C6.0 9.5 5.4 10.6 5.4 12.0C5.4 13.7 6.5 15.0 8.1 15.0C8.9 15.0 9.5 14.7 9.9 14.3V12.2H8.0" stroke-width="1.45"/>'
-        '<line x1="12.4" y1="8.9" x2="12.4" y2="15.1" stroke-width="1.45"/>'
-        '<path d="M15.3 15.1V8.9H18.9" stroke-width="1.45"/>'
-        '<line x1="15.3" y1="12.0" x2="18.1" y2="12.0" stroke-width="1.45"/>'
+        '<rect x="1.8" y="5.0" width="20.4" height="14.0" rx="3.4" stroke-width="1.85"/>'
+        '<path d="M9.8 9.7C9.2 8.9 8.1 8.6 7.0 9.0C5.9 9.5 5.3 10.6 5.3 12.0C5.3 13.7 6.4 15.0 8.1 15.0C8.9 15.0 9.5 14.7 9.9 14.2V12.1H7.9" stroke-width="1.55"/>'
+        '<line x1="12.5" y1="8.8" x2="12.5" y2="15.2" stroke-width="1.55"/>'
+        '<path d="M15.4 15.2V8.8H19.1" stroke-width="1.55"/>'
+        '<line x1="15.4" y1="12.0" x2="18.2" y2="12.0" stroke-width="1.55"/>'
     ),
     "kaomoji": (
-        '<path d="M4.6 6.8C2.4 9.5 2.4 14.5 4.6 17.2" stroke-width="1.75"/>'
-        '<path d="M19.4 6.8C21.6 9.5 21.6 14.5 19.4 17.2" stroke-width="1.75"/>'
-        '<circle cx="8.1" cy="12.2" r="1.15" fill="{color}" stroke="none"/>'
-        '<circle cx="15.9" cy="12.2" r="1.15" fill="{color}" stroke="none"/>'
-        '<path d="M10.1 13.0Q12.0 15.6 13.9 13.0" stroke-width="1.75"/>'
+        '<path d="M4.4 6.2C2.0 9.0 2.0 15.0 4.4 17.8" stroke-width="1.85"/>'
+        '<path d="M19.6 6.2C22.0 9.0 22.0 15.0 19.6 17.8" stroke-width="1.85"/>'
+        '<circle cx="8.1" cy="11.2" r="1.4" fill="{color}" stroke="none"/>'
+        '<circle cx="15.9" cy="11.2" r="1.4" fill="{color}" stroke="none"/>'
+        '<path d="M9.6 13.2A2.5 2.5 0 0 0 14.4 13.2" stroke-width="1.85"/>'
     ),
     "symbols": (
         '<path d="M4.5 18.5h4.2l-1.4-2.5A6.5 6.5 0 1 1 16.7 16l-1.4 2.5h4.2"/>'
@@ -49,8 +49,8 @@ _SVG_PATHS: Dict[str, str] = {
         '<path d="M13.2 2.5L5.5 13h6l-1 8.5L18.5 11h-6l.7-8.5z"/>'
     ),
     "pause": (
-        '<rect x="6" y="4.5" width="4" height="15" rx="1.2"/>'
-        '<rect x="14" y="4.5" width="4" height="15" rx="1.2"/>'
+        '<rect x="6.4" y="4.5" width="3.8" height="15" rx="1.6"/>'
+        '<rect x="13.8" y="4.5" width="3.8" height="15" rx="1.6"/>'
     ),
     "play": (
         '<path fill="{color}" stroke="{color}" d="M7.5 5.2l11 6.8-11 6.8V5.2z"/>'
@@ -80,14 +80,14 @@ _SVG_PATHS: Dict[str, str] = {
         '<path fill="{color}" d="M15 4.5l4.5 4.5-2 2-1.2-.4-3.3 3.3.5 2.6-1.5 1.5-3.3-3.3-4.2 4.2-1-1 4.2-4.2-3.3-3.3 1.5-1.5 2.6.5 3.3-3.3-.4-1.2 2-2z"/>'
     ),
     "keep_top": (
-        '<rect x="4" y="5" width="16" height="14" rx="2.5"/>'
-        '<line x1="4" y1="9.5" x2="20" y2="9.5"/>'
-        '<path d="M12 16.5v-4.2"/>'
-        '<path d="M9.8 14.3L12 12.1l2.2 2.2"/>'
+        '<rect x="3.5" y="4.8" width="17" height="14.4" rx="2.8"/>'
+        '<line x1="3.5" y1="9.4" x2="20.5" y2="9.4"/>'
+        '<path d="M12 16.5v-4.4"/>'
+        '<path d="M9.6 14.2L12 11.8l2.4 2.4"/>'
     ),
     "search": (
-        '<circle cx="10.8" cy="10.8" r="6.5"/>'
-        '<line x1="15.8" y1="15.8" x2="20.5" y2="20.5"/>'
+        '<circle cx="10.6" cy="10.6" r="6.8" stroke-width="1.9"/>'
+        '<line x1="15.6" y1="15.6" x2="20.8" y2="20.8" stroke-width="1.9"/>'
     ),
     "copy": (
         '<rect x="9" y="9" width="11" height="11" rx="2"/>'
@@ -127,12 +127,12 @@ _SVG_PATHS: Dict[str, str] = {
         '<path d="M4.5 19.5h15"/>'
     ),
     "grip": (
-        '<circle cx="8.8" cy="5.8" r="1.55" fill="{color}" stroke="none"/>'
-        '<circle cx="15.2" cy="5.8" r="1.55" fill="{color}" stroke="none"/>'
-        '<circle cx="8.8" cy="12" r="1.55" fill="{color}" stroke="none"/>'
-        '<circle cx="15.2" cy="12" r="1.55" fill="{color}" stroke="none"/>'
-        '<circle cx="8.8" cy="18.2" r="1.55" fill="{color}" stroke="none"/>'
-        '<circle cx="15.2" cy="18.2" r="1.55" fill="{color}" stroke="none"/>'
+        '<circle cx="9.2" cy="6.8" r="1.45" fill="{color}" stroke="none"/>'
+        '<circle cx="14.8" cy="6.8" r="1.45" fill="{color}" stroke="none"/>'
+        '<circle cx="9.2" cy="12.0" r="1.45" fill="{color}" stroke="none"/>'
+        '<circle cx="14.8" cy="12.0" r="1.45" fill="{color}" stroke="none"/>'
+        '<circle cx="9.2" cy="17.2" r="1.45" fill="{color}" stroke="none"/>'
+        '<circle cx="14.8" cy="17.2" r="1.45" fill="{color}" stroke="none"/>'
     ),
     "star": (
         '<path d="M12 3.5l2.6 5.3 5.9.8-4.3 4.1 1 5.8L12 16.7l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8L12 3.5z"/>'

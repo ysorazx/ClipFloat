@@ -648,9 +648,9 @@ class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
             popup.show()
             app.processEvents()
             cfg.anti_screenshot = True
-            popup._show_privacy_curtain("Hover to reveal")
+            popup._show_privacy_curtain("Hover to reveal", animate=False)
             self.assertTrue(popup._privacy_curtain.isVisible())
-            popup._reveal_privacy_curtain()
+            popup._reveal_privacy_curtain(animate=False)
             self.assertFalse(popup._privacy_curtain.isVisible())
             _ = x11.detect_active_screenshot_tool()
 
@@ -1179,12 +1179,20 @@ class TestHeadlessPyQt5UIRegressions(unittest.TestCase):
             popup._toggle_keep_open()
             self.assertTrue(popup.keep_open)
 
-            # Simulate mouse leaving popup + clicking another window
-            popup.leaveEvent(QEvent(QEvent.Leave))
+            # Simulate clicking another window + leaving while pinned on top:
+            # Popup MUST stay visible, and smooth Privacy Shield curtain fades in until hovered back!
             popup.changeEvent(QEvent(QEvent.ActivationChange))
             app.processEvents()
             self.assertTrue(popup.isVisible(), "Keep-on-Top popup must stay visible on outside click")
-            self.assertFalse(popup._privacy_curtain.isVisible(), "Keep-on-Top must not mask content just on leave")
+            self.assertTrue(popup._privacy_curtain.isVisible(), "Pinned popup must smoothly shield content when unhovered")
+            self.assertEqual(popup._privacy_curtain._fade_anim.endValue(), 1.0)
+
+            # Hovering back onto popup smoothly fades Privacy Shield out
+            popup.enterEvent(QEvent(QEvent.Enter))
+            app.processEvents()
+            self.assertEqual(popup._privacy_curtain._fade_anim.endValue(), 0.0)
+            popup._reveal_privacy_curtain(animate=False)
+            self.assertFalse(popup._privacy_curtain.isVisible())
 
             # Verify identical left alignment on highlighted vs idle cards (19px left margin)
             cards = list(popup._card_widgets.values())
