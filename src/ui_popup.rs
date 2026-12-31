@@ -1799,7 +1799,8 @@ impl ClipFloatPopup {
             self.refresh_list();
             self.open_dump_drawer(None);
         } else {
-            match self.state.borrow().active_master_tab {
+            let active_tab = self.state.borrow().active_master_tab;
+            match active_tab {
                 TAB_CLIPBOARD => self.refresh_list(),
                 TAB_EMOJI => self.emoji_tab.refresh(Some("")),
                 TAB_GIF => self.gif_tab.refresh(Some("")),
@@ -2274,7 +2275,8 @@ impl ClipFloatPopup {
             (st.visible_items.len(), st.visible_items[st.highlighted_idx].id)
         };
         let clamped = new_idx.min(len - 1);
-        if let Some(old_card) = self.state.borrow().card_widgets.get(&old_id).cloned() {
+        let old_card_opt = self.state.borrow().card_widgets.get(&old_id).cloned();
+        if let Some(old_card) = old_card_opt {
             old_card.set_highlighted(false);
         }
         let need_more = {

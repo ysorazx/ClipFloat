@@ -2159,7 +2159,8 @@ impl ClipFloatDaemon {
         }
         self.stop_lock_watcher();
         self.media.shutdown();
-        if let Some(h) = self.state.borrow_mut().ipc_thread.take() {
+        let ipc_handle = self.state.borrow_mut().ipc_thread.take();
+        if let Some(h) = ipc_handle {
             let _ = h.join();
         }
         let _ = fs::remove_file(get_socket_path());

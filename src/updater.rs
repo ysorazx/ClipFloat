@@ -419,11 +419,14 @@ pub fn apply_https_update(
             return (false, "cargo not found in PATH to build update".to_string());
         };
         let target_dir = PathBuf::from(format!("/tmp/clipfloat-upd-target-{}", std::process::id()));
+        let cargo_home = PathBuf::from(format!("/tmp/clipfloat-upd-cargo-{}", std::process::id()));
         let status = Command::new(cargo_bin)
-            .args(["build", "--release"])
+            .args(["build", "--release", "--locked", "--bins"])
             .current_dir(&repo_dir)
             .env("CARGO_TARGET_DIR", &target_dir)
+            .env("CARGO_HOME", &cargo_home)
             .output();
+        let _ = fs::remove_dir_all(&cargo_home);
         match status {
             Ok(out) if out.status.success() => (
                 target_dir.join("release/clipfloat"),
