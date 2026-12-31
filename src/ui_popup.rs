@@ -14,10 +14,10 @@ use crate::config::{format_hotkey_label, ClipFloatConfig};
 use crate::icons::{render_svg_surface, svg_gtk_image};
 use crate::media_loader::{MediaEvent, MediaLoader};
 use crate::storage::{ClipboardItem, ClipboardStore};
-use crate::styles::{cairo_rounded_rect, PIN_GOLD};
-use crate::ui_cards::{set_pointer_cursor, CardCallbacks, ClipboardCard};
+use crate::styles::{cairo_rounded_rect, connect_draw_after, PIN_GOLD};
+use crate::ui_cards::{set_named_cursor, set_pointer_cursor, CardCallbacks, ClipboardCard};
 use crate::ui_drawers::{
-    wrap_with_scroll_fade, DumpDrawer, DumpDrawerCallbacks, EditDrawer, ImagePreviewDrawer,
+    attach_scroll_fade, DumpDrawer, DumpDrawerCallbacks, EditDrawer, ImagePreviewDrawer,
     SettingsDrawer, SettingsDrawerCallbacks,
 };
 use crate::ui_tabs::{
@@ -53,57 +53,95 @@ fn search_placeholder(tab_idx: usize) -> &'static str {
     }
 }
 
+fn gdk_window_xid(gdk_win: &gdk::Window) -> u64 {
+    unsafe {
+        let sym = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            b"gdk_x11_window_get_xid\0".as_ptr() as *const libc::c_char,
+        );
+        if sym.is_null() {
+            return 0;
+        }
+        let f: unsafe extern "C" fn(*mut gdk::ffi::GdkWindow) -> libc::c_ulong =
+            std::mem::transmute(sym);
+        use glib::translate::ToGlibPtr;
+        f(gdk_win.to_glib_none().0) as u64
+    }
+}
+
+fn gdk_x11_server_time(gdk_win: &gdk::Window) -> u32 {
+    unsafe {
+        let sym = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            b"gdk_x11_get_server_time\0".as_ptr() as *const libc::c_char,
+        );
+        if sym.is_null() {
+            return 0;
+        }
+        let f: unsafe extern "C" fn(*mut gdk::ffi::GdkWindow) -> u32 = std::mem::transmute(sym);
+        use glib::translate::ToGlibPtr;
+        f(gdk_win.to_glib_none().0)
+    }
+}
+
+fn gdk_x11_set_user_time(gdk_win: &gdk::Window, ts: u32) {
+    if ts == 0 {
+        return;
+    }
+    unsafe {
+        let sym = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            b"gdk_x11_window_set_user_time\0".as_ptr() as *const libc::c_char,
+        );
+        if sym.is_null() {
+            return;
+        }
+        let f: unsafe extern "C" fn(*mut gdk::ffi::GdkWindow, u32) = std::mem::transmute(sym);
+        use glib::translate::ToGlibPtr;
+        f(gdk_win.to_glib_none().0, ts);
+    }
+}
+
 /// Master tab button with frosted active pill & crisp bottom `#7CC8F8` cyan indicator.
+/// Painted via `G_CONNECT_AFTER` directly on `GtkButton` — zero `GtkOverlay`, 100% clickable!
 #[derive(Clone)]
 struct MasterTabButton {
     btn: gtk::Button,
     icon_name: &'static str,
     active: Rc<Cell<bool>>,
-    overlay: gtk::Overlay,
-    pill_area: gtk::DrawingArea,
 }
 
 impl MasterTabButton {
     fn new(icon_name: &'static str, tooltip: &str) -> Self {
-        let overlay = gtk::Overlay::new();
         let btn = gtk::Button::new();
         btn.style_context().add_class("master-tab-btn");
         btn.set_relief(gtk::ReliefStyle::None);
         btn.set_can_focus(false);
-        btn.set_size_request(41, 35);
+        btn.set_size_request(39, 35);
         btn.set_tooltip_text(Some(tooltip));
         let ico = svg_gtk_image(icon_name, "#EEEDF2", 21);
         btn.set_image(Some(&ico));
         btn.set_always_show_image(true);
         set_pointer_cursor(&btn);
-        overlay.add(&btn);
 
         let active = Rc::new(Cell::new(false));
-        let pill_area = gtk::DrawingArea::new();
-        pill_area.set_halign(gtk::Align::Fill);
-        pill_area.set_valign(gtk::Align::Fill);
         let act_draw = Rc::clone(&active);
-        pill_area.connect_draw(move |da, cr| {
+        connect_draw_after(&btn, move |w_ref, cr| {
             if act_draw.get() {
-                let w = da.allocated_width() as f64;
-                let h = da.allocated_height() as f64;
+                let w = w_ref.allocated_width() as f64;
+                let h = w_ref.allocated_height() as f64;
                 let pill_w = 24.0;
                 let pill_h = 3.0;
                 cairo_rounded_rect(cr, (w - pill_w) / 2.0, h - pill_h, pill_w, pill_h, 1.5);
                 cr.set_source_rgba(124.0 / 255.0, 200.0 / 255.0, 248.0 / 255.0, 1.0);
                 let _ = cr.fill();
             }
-            glib::Propagation::Proceed
         });
-        overlay.add_overlay(&pill_area);
-        overlay.set_overlay_pass_through(&pill_area, true);
 
         Self {
             btn,
             icon_name,
             active,
-            overlay,
-            pill_area,
         }
     }
 
@@ -118,47 +156,41 @@ impl MasterTabButton {
         let color = if active { "#FFFFFF" } else { "#EEEDF2" };
         let ico = svg_gtk_image(self.icon_name, color, 21);
         self.btn.set_image(Some(&ico));
-        self.pill_area.queue_draw();
+        self.btn.queue_draw();
     }
 }
 
 /// Header action button with Graphite active bottom cyan pill & optional blue update dot.
+/// Painted via `G_CONNECT_AFTER` directly on `GtkButton` — zero `GtkOverlay`, 100% clickable!
 #[derive(Clone)]
 struct HeaderActionButton {
-    overlay: gtk::Overlay,
     btn: gtk::Button,
     icon_name: &'static str,
     drawer_active: Rc<Cell<bool>>,
     has_badge: Rc<Cell<bool>>,
-    paint_area: gtk::DrawingArea,
 }
 
 impl HeaderActionButton {
     fn new(icon_name: &'static str, tooltip: &str) -> Self {
-        let overlay = gtk::Overlay::new();
         let btn = gtk::Button::new();
         btn.style_context().add_class("header-icon-btn");
         btn.set_relief(gtk::ReliefStyle::None);
         btn.set_can_focus(false);
-        btn.set_size_request(34, 34);
+        btn.set_size_request(33, 33);
         btn.set_tooltip_text(Some(tooltip));
         let ico = svg_gtk_image(icon_name, "#F0F0F4", 21);
         btn.set_image(Some(&ico));
         btn.set_always_show_image(true);
         set_pointer_cursor(&btn);
-        overlay.add(&btn);
 
         let drawer_active = Rc::new(Cell::new(false));
         let has_badge = Rc::new(Cell::new(false));
-        let paint_area = gtk::DrawingArea::new();
-        paint_area.set_halign(gtk::Align::Fill);
-        paint_area.set_valign(gtk::Align::Fill);
 
         let da_ref = Rc::clone(&drawer_active);
         let hb_ref = Rc::clone(&has_badge);
-        paint_area.connect_draw(move |da, cr| {
-            let w = da.allocated_width() as f64;
-            let h = da.allocated_height() as f64;
+        connect_draw_after(&btn, move |w_ref, cr| {
+            let w = w_ref.allocated_width() as f64;
+            let h = w_ref.allocated_height() as f64;
             if da_ref.get() {
                 let pill_w = 22.0;
                 let pill_h = 3.0;
@@ -178,18 +210,13 @@ impl HeaderActionButton {
                 cr.set_source_rgba(106.0 / 255.0, 204.0 / 255.0, 251.0 / 255.0, 1.0);
                 let _ = cr.fill();
             }
-            glib::Propagation::Proceed
         });
-        overlay.add_overlay(&paint_area);
-        overlay.set_overlay_pass_through(&paint_area, true);
 
         Self {
-            overlay,
             btn,
             icon_name,
             drawer_active,
             has_badge,
-            paint_area,
         }
     }
 
@@ -203,7 +230,7 @@ impl HeaderActionButton {
         }
         let ico = svg_gtk_image(self.icon_name, if active { "#FFFFFF" } else { "#F0F0F4" }, 21);
         self.btn.set_image(Some(&ico));
-        self.paint_area.queue_draw();
+        self.btn.queue_draw();
     }
 
     fn set_badge(&self, active: bool) {
@@ -216,16 +243,16 @@ impl HeaderActionButton {
                     "Settings & History Limit (Ctrl+,)"
                 }));
             }
-            self.paint_area.queue_draw();
+            self.btn.queue_draw();
         }
     }
 }
 
 /// Smooth animated Privacy Curtain covering the popup body below the header divider.
+/// Uses `GtkDrawingArea` directly (owns its own `GdkWindow`) with immediate pass-through on fade-out.
 #[derive(Clone)]
 struct PrivacyCurtain {
-    widget: gtk::EventBox,
-    area: gtk::DrawingArea,
+    widget: gtk::DrawingArea,
     opacity: Rc<Cell<f64>>,
     subtitle: Rc<RefCell<String>>,
     fading_out: Rc<Cell<bool>>,
@@ -233,21 +260,22 @@ struct PrivacyCurtain {
 }
 
 impl PrivacyCurtain {
-    fn new(on_reveal: Rc<dyn Fn()>) -> Self {
-        let ebox = gtk::EventBox::new();
-        ebox.set_visible_window(false);
-        ebox.set_halign(gtk::Align::Fill);
-        ebox.set_valign(gtk::Align::Fill);
-        ebox.set_margin_start(SHADOW_MARGIN + 2);
-        ebox.set_margin_end(SHADOW_MARGIN + 2);
-        ebox.set_margin_top(SHADOW_MARGIN + 52);
-        ebox.set_margin_bottom(SHADOW_MARGIN + 2);
-        ebox.set_no_show_all(true);
-        set_pointer_cursor(&ebox);
-
+    fn new(on_reveal: Rc<dyn Fn()>, on_hover_reveal: Rc<dyn Fn()>) -> Self {
         let area = gtk::DrawingArea::new();
-        ebox.add(&area);
-        area.show();
+        area.set_halign(gtk::Align::Fill);
+        area.set_valign(gtk::Align::Fill);
+        area.set_margin_start(SHADOW_MARGIN + 2);
+        area.set_margin_end(SHADOW_MARGIN + 2);
+        area.set_margin_top(SHADOW_MARGIN + 52);
+        area.set_margin_bottom(SHADOW_MARGIN + 2);
+        area.set_no_show_all(true);
+        area.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::BUTTON_RELEASE_MASK
+                | gdk::EventMask::ENTER_NOTIFY_MASK
+                | gdk::EventMask::LEAVE_NOTIFY_MASK,
+        );
+        set_pointer_cursor(&area);
 
         let opacity = Rc::new(Cell::new(0.0));
         let subtitle = Rc::new(RefCell::new(
@@ -339,17 +367,39 @@ impl PrivacyCurtain {
             glib::Propagation::Proceed
         });
 
-        ebox.connect_button_release_event(move |_, ev| {
-            if ev.button() == 1 {
-                on_reveal();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
+        let pressed = Rc::new(Cell::new(false));
+        {
+            let pr = Rc::clone(&pressed);
+            area.connect_button_press_event(move |_, ev| {
+                if ev.button() == 1 {
+                    pr.set(true);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let pr = Rc::clone(&pressed);
+            area.connect_button_release_event(move |_, ev| {
+                if ev.button() == 1 && pr.replace(false) {
+                    on_reveal();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let fo = Rc::clone(&fading_out);
+            area.connect_enter_notify_event(move |_, _| {
+                if !fo.get() {
+                    on_hover_reveal();
+                }
+                glib::Propagation::Proceed
+            });
+        }
 
         Self {
-            widget: ebox,
-            area,
+            widget: area,
             opacity,
             subtitle,
             fading_out,
@@ -359,6 +409,17 @@ impl PrivacyCurtain {
 
     fn is_visible(&self) -> bool {
         self.widget.is_visible()
+    }
+
+    fn set_pass_through(&self, pass: bool) {
+        if let Some(win) = self.widget.window() {
+            win.set_pass_through(pass);
+            if let Some(parent) = win.parent() {
+                if parent.window_type() != gdk::WindowType::Toplevel {
+                    parent.set_pass_through(pass);
+                }
+            }
+        }
     }
 
     fn fade_in(&self, reason: &str, animate: bool) {
@@ -371,16 +432,17 @@ impl PrivacyCurtain {
             self.opacity.set(if animate { 0.0 } else { 1.0 });
             self.widget.show();
         }
+        self.set_pass_through(false);
         if !animate {
             self.opacity.set(1.0);
-            self.area.queue_draw();
+            self.widget.queue_draw();
             return;
         }
         let start_val = self.opacity.get();
         let start_t = Instant::now();
         let op = Rc::clone(&self.opacity);
         let ag = Rc::clone(&self.anim_gen);
-        let area = self.area.clone();
+        let area = self.widget.clone();
         glib::timeout_add_local(Duration::from_millis(16), move || {
             if ag.get() != gen {
                 return glib::ControlFlow::Break;
@@ -404,6 +466,7 @@ impl PrivacyCurtain {
             return;
         }
         self.fading_out.set(true);
+        self.set_pass_through(true);
         let gen = self.anim_gen.get().wrapping_add(1);
         self.anim_gen.set(gen);
         if !animate {
@@ -417,8 +480,7 @@ impl PrivacyCurtain {
         let op = Rc::clone(&self.opacity);
         let ag = Rc::clone(&self.anim_gen);
         let fo = Rc::clone(&self.fading_out);
-        let area = self.area.clone();
-        let w = self.widget.clone();
+        let area = self.widget.clone();
         glib::timeout_add_local(Duration::from_millis(16), move || {
             if ag.get() != gen {
                 return glib::ControlFlow::Break;
@@ -430,7 +492,7 @@ impl PrivacyCurtain {
             area.queue_draw();
             if t >= 1.0 {
                 if fo.get() {
-                    w.hide();
+                    area.hide();
                     fo.set(false);
                 }
                 glib::ControlFlow::Break
@@ -633,6 +695,7 @@ struct PopupState {
     paused: bool,
     modal_open: bool,
     context_menu_open: bool,
+    child_popup_count: u32,
     under_mouse: bool,
     shown_at: Instant,
     active_master_tab: usize,
@@ -647,6 +710,8 @@ struct PopupState {
     toast_gen: u64,
     search_debounce_gen: u64,
     curtain_leave_gen: u64,
+    focus_watch_gen: u64,
+    resize_done_gen: u64,
     shield_tick: u64,
     shield_revealed_tool: String,
     surface_opacity: f64,
@@ -708,7 +773,7 @@ impl ClipFloatPopup {
         window.set_keep_above(true);
         window.set_skip_taskbar_hint(true);
         window.set_skip_pager_hint(true);
-        window.set_type_hint(gdk::WindowTypeHint::Dialog);
+        window.set_type_hint(gdk::WindowTypeHint::Utility);
         window.set_accept_focus(true);
         window.set_app_paintable(true);
         window.add_events(
@@ -736,6 +801,7 @@ impl ClipFloatPopup {
             paused: false,
             modal_open: false,
             context_menu_open: false,
+            child_popup_count: 0,
             under_mouse: false,
             shown_at: Instant::now(),
             active_master_tab: TAB_CLIPBOARD,
@@ -750,6 +816,8 @@ impl ClipFloatPopup {
             toast_gen: 0,
             search_debounce_gen: 0,
             curtain_leave_gen: 0,
+            focus_watch_gen: 0,
+            resize_done_gen: 0,
             shield_tick: 0,
             shield_revealed_tool: String::new(),
             surface_opacity: init_op,
@@ -782,11 +850,12 @@ impl ClipFloatPopup {
         let header_ebox = gtk::EventBox::new();
         header_ebox.set_visible_window(false);
         header_ebox.set_size_request(-1, 38);
-        let hdr = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        set_named_cursor(&header_ebox, "grab");
+        let hdr = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         header_ebox.add(&hdr);
 
         let grip = svg_gtk_image("grip", "#D8D9DE", 18);
-        grip.set_margin_end(4);
+        grip.set_margin_end(2);
         grip.set_tooltip_text(Some("Drag to move"));
         hdr.pack_start(&grip, false, false, 0);
 
@@ -798,7 +867,7 @@ impl ClipFloatPopup {
             MasterTabButton::new("symbols", "Symbols  (Ctrl+5)"),
         ]);
         for mb in master_btns.iter() {
-            hdr.pack_start(&mb.overlay, false, false, 0);
+            hdr.pack_start(&mb.btn, false, false, 0);
         }
 
         let spacer_l = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -814,13 +883,13 @@ impl ClipFloatPopup {
         hdr.pack_start(&spacer_r, true, true, 0);
 
         let dump_btn = HeaderActionButton::new("dump", "Dump everything at once");
-        hdr.pack_start(&dump_btn.overlay, false, false, 0);
+        hdr.pack_start(&dump_btn.btn, false, false, 0);
 
         let pause_btn = gtk::Button::new();
         pause_btn.style_context().add_class("header-icon-btn");
         pause_btn.set_relief(gtk::ReliefStyle::None);
         pause_btn.set_can_focus(false);
-        pause_btn.set_size_request(34, 34);
+        pause_btn.set_size_request(33, 33);
         pause_btn.set_tooltip_text(Some("Pause / resume capture"));
         let p_ico = svg_gtk_image("pause", "#F0F0F4", 21);
         pause_btn.set_image(Some(&p_ico));
@@ -832,7 +901,7 @@ impl ClipFloatPopup {
         keep_btn.style_context().add_class("header-icon-btn");
         keep_btn.set_relief(gtk::ReliefStyle::None);
         keep_btn.set_can_focus(false);
-        keep_btn.set_size_request(34, 34);
+        keep_btn.set_size_request(33, 33);
         keep_btn.set_tooltip_text(Some(
             "Keep popup floating on top (auto-masks when unhovered)",
         ));
@@ -843,7 +912,7 @@ impl ClipFloatPopup {
         hdr.pack_start(&keep_btn, false, false, 0);
 
         let settings_btn = HeaderActionButton::new("settings", "Settings & History Limit (Ctrl+,)");
-        hdr.pack_start(&settings_btn.overlay, false, false, 0);
+        hdr.pack_start(&settings_btn.btn, false, false, 0);
 
         // Header drag-to-move
         {
@@ -879,6 +948,7 @@ impl ClipFloatPopup {
         let search = gtk::Entry::new();
         search.style_context().add_class("search-input");
         search.set_has_frame(false);
+        search.set_width_chars(1);
         search.set_placeholder_text(Some(search_placeholder(0)));
         search_box.pack_start(&search, true, true, 0);
 
@@ -1000,12 +1070,30 @@ impl ClipFloatPopup {
         cards_box.set_valign(gtk::Align::Start);
         cards_scroll.add(&cards_box);
 
-        let cards_overlay = wrap_with_scroll_fade(&cards_scroll, 18.0, 22.0, (25.0, 26.0, 28.0));
-        clip_tab.pack_start(&cards_overlay, true, true, 0);
+        attach_scroll_fade(&cards_scroll, 18.0, 22.0, 0.0, (25.0, 26.0, 28.0));
+        clip_tab.pack_start(&cards_scroll, true, true, 0);
         tab_stack.add_named(&clip_tab, "0");
 
         // Late-bound self slot for child widgets that talk back to popup
         let popup_slot: Rc<RefCell<Option<ClipFloatPopup>>> = Rc::new(RefCell::new(None));
+
+        let child_popup_cb: Rc<dyn Fn(bool)> = {
+            let ps = Rc::clone(&popup_slot);
+            Rc::new(move |open| {
+                if let Some(p) = ps.borrow().as_ref() {
+                    p.set_child_popup_open(open);
+                }
+            })
+        };
+
+        {
+            let cb = Rc::clone(&child_popup_cb);
+            search.connect_populate_popup(move |_, popup| {
+                cb(true);
+                let cb_done = Rc::clone(&cb);
+                popup.connect_hide(move |_| cb_done(false));
+            });
+        }
 
         let expr_cbs = {
             let ps1 = Rc::clone(&popup_slot);
@@ -1062,6 +1150,7 @@ impl ClipFloatPopup {
                             p.show_toast(&msg, 2200);
                         }
                     }),
+                    on_child_popup_toggled: Rc::clone(&child_popup_cb),
                 },
             )
         };
@@ -1127,6 +1216,7 @@ impl ClipFloatPopup {
                             .map(|p| p.resolve_dump_scope(sc))
                             .unwrap_or_default()
                     }),
+                    on_child_popup_toggled: Rc::clone(&child_popup_cb),
                 },
             )
         };
@@ -1204,6 +1294,7 @@ impl ClipFloatPopup {
                             (p.callbacks.on_auto_update_enabled)();
                         }
                     }),
+                    on_child_popup_toggled: Rc::clone(&child_popup_cb),
                 },
             )
         };
@@ -1224,6 +1315,7 @@ impl ClipFloatPopup {
                         p.on_edit_saved(id, txt, paste);
                     }
                 }),
+                Rc::clone(&child_popup_cb),
             )
         };
         stack.add_named(&edit_drawer.widget, PAGE_EDIT);
@@ -1286,19 +1378,12 @@ impl ClipFloatPopup {
         right_footer.pack_end(&hint_lbl, true, true, 0);
         footer_row.pack_start(&right_footer, true, true, 0);
 
-        // Crisp 2-line diagonal minimal Graphite resize grip
-        let grip_ebox = gtk::EventBox::new();
-        grip_ebox.set_visible_window(false);
-        grip_ebox.set_size_request(14, 14);
-        grip_ebox.set_valign(gtk::Align::End);
-        grip_ebox.connect_realize(|w| {
-            if let Some(win) = w.window() {
-                let disp = win.display();
-                win.set_cursor(gdk::Cursor::from_name(&disp, "nwse-resize").as_ref());
-            }
-        });
+        // Crisp 2-line diagonal minimal Graphite resize grip (direct DrawingArea — scoped cursor!)
         let grip_area = gtk::DrawingArea::new();
         grip_area.set_size_request(14, 14);
+        grip_area.set_valign(gtk::Align::End);
+        grip_area.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
+        set_named_cursor(&grip_area, "nwse-resize");
         grip_area.connect_draw(|da, cr| {
             let w = da.allocated_width() as f64;
             let h = da.allocated_height() as f64;
@@ -1312,11 +1397,10 @@ impl ClipFloatPopup {
             let _ = cr.stroke();
             glib::Propagation::Proceed
         });
-        grip_ebox.add(&grip_area);
         {
             let win_rz = window.clone();
             let st_rz = Rc::clone(&state);
-            grip_ebox.connect_button_press_event(move |_, ev| {
+            grip_area.connect_button_press_event(move |_, ev| {
                 if ev.button() == 1 {
                     st_rz.borrow_mut().user_resizing = true;
                     if let Some((rx, ry)) = ev.root_coords() {
@@ -1333,17 +1417,25 @@ impl ClipFloatPopup {
                 glib::Propagation::Proceed
             });
         }
-        footer_row.pack_end(&grip_ebox, false, false, 0);
+        footer_row.pack_end(&grip_area, false, false, 0);
         surf_box.pack_start(&footer_row, false, false, 0);
 
-        // Privacy Curtain overlay
+        // Privacy Curtain overlay (direct DrawingArea, hidden by default, pass-through on fade-out)
         let privacy_curtain = {
-            let ps = Rc::clone(&popup_slot);
-            PrivacyCurtain::new(Rc::new(move || {
-                if let Some(p) = ps.borrow().as_ref() {
-                    p.reveal_privacy_curtain(true);
-                }
-            }))
+            let ps_click = Rc::clone(&popup_slot);
+            let ps_hover = Rc::clone(&popup_slot);
+            PrivacyCurtain::new(
+                Rc::new(move || {
+                    if let Some(p) = ps_click.borrow().as_ref() {
+                        p.reveal_privacy_curtain(true);
+                    }
+                }),
+                Rc::new(move || {
+                    if let Some(p) = ps_hover.borrow().as_ref() {
+                        p.on_privacy_curtain_hovered();
+                    }
+                }),
+            )
         };
         root_overlay.add_overlay(&privacy_curtain.widget);
 
@@ -1523,13 +1615,7 @@ impl ClipFloatPopup {
                     st.under_mouse = true;
                     st.curtain_leave_gen = st.curtain_leave_gen.wrapping_add(1);
                 }
-                if p.privacy_curtain.is_visible() {
-                    let blocked = p.config.borrow().anti_screenshot
-                        && X11Bridge::detect_active_screenshot_tool().is_some();
-                    if !blocked {
-                        p.privacy_curtain.fade_out(true);
-                    }
-                }
+                p.on_privacy_curtain_hovered();
                 glib::Propagation::Proceed
             });
         }
@@ -1539,29 +1625,24 @@ impl ClipFloatPopup {
                 if ev.detail() == gdk::NotifyType::Inferior {
                     return glib::Propagation::Proceed;
                 }
-                let (keep, modal, ctx, gen) = {
+                let (keep, gen) = {
                     let mut st = p.state.borrow_mut();
                     st.under_mouse = false;
                     st.curtain_leave_gen = st.curtain_leave_gen.wrapping_add(1);
-                    (
-                        st.keep_open,
-                        st.modal_open,
-                        st.context_menu_open,
-                        st.curtain_leave_gen,
-                    )
+                    (st.keep_open, st.curtain_leave_gen)
                 };
-                if keep && p.window.is_visible() && !modal && !ctx {
+                if keep && p.window.is_visible() && !p.has_open_child_popup() {
                     let p2 = p.clone();
                     glib::timeout_add_local_once(Duration::from_millis(150), move || {
-                        let st = p2.state.borrow();
-                        if st.curtain_leave_gen == gen
-                            && st.keep_open
+                        let ok = {
+                            let st = p2.state.borrow();
+                            st.curtain_leave_gen == gen && st.keep_open
+                        };
+                        if ok
                             && p2.window.is_visible()
-                            && !st.modal_open
-                            && !st.context_menu_open
-                            && !st.under_mouse
+                            && !p2.has_open_child_popup()
+                            && !p2.is_pointer_inside_popup()
                         {
-                            drop(st);
                             p2.privacy_curtain.fade_in(
                                 "Hover or click to reveal clipboard content",
                                 true,
@@ -1575,34 +1656,20 @@ impl ClipFloatPopup {
         {
             let p = popup.clone();
             window.connect_focus_out_event(move |_, _| {
-                let (keep, modal, ctx, under, elapsed, anti_ss) = {
-                    let st = p.state.borrow();
-                    (
-                        st.keep_open,
-                        st.modal_open,
-                        st.context_menu_open,
-                        st.under_mouse,
-                        st.shown_at.elapsed().as_secs_f64(),
-                        p.config.borrow().anti_screenshot,
-                    )
-                };
-                if p.window.is_visible() && !modal && !ctx {
-                    if keep {
-                        if !under {
-                            p.privacy_curtain.fade_in(
-                                "Hover or click to reveal clipboard content",
-                                true,
-                            );
-                        }
-                    } else if (anti_ss && elapsed > 0.12) || elapsed > 0.22 {
-                        p.dismiss();
-                    }
-                }
+                p.handle_focus_lost();
                 glib::Propagation::Proceed
             });
         }
+        {
+            let p = popup.clone();
+            window.connect_is_active_notify(move |win| {
+                if !win.is_active() {
+                    p.handle_focus_lost();
+                }
+            });
+        }
 
-        // Persist user resize cleanly
+        // Persist user resize cleanly (and auto-reset user_resizing since Mutter consumes ButtonRelease!)
         {
             let p = popup.clone();
             window.connect_configure_event(move |_, ev| {
@@ -1618,6 +1685,19 @@ impl ClipFloatPopup {
                             let _ = cfg.save();
                         }
                     }
+                    let gen = {
+                        let mut st = p.state.borrow_mut();
+                        st.resize_done_gen = st.resize_done_gen.wrapping_add(1);
+                        st.resize_done_gen
+                    };
+                    let p2 = p.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(220), move || {
+                        if p2.state.borrow().resize_done_gen == gen
+                            && !p2.x11.borrow().is_left_button_pressed()
+                        {
+                            p2.state.borrow_mut().user_resizing = false;
+                        }
+                    });
                 }
                 false
             });
@@ -1682,6 +1762,157 @@ impl ClipFloatPopup {
 
     pub fn is_visible(&self) -> bool {
         self.window.is_visible()
+    }
+
+    pub fn active_master_tab(&self) -> usize {
+        self.state.borrow().active_master_tab
+    }
+
+    pub fn current_page_name(&self) -> String {
+        self.stack
+            .visible_child_name()
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn is_keep_open(&self) -> bool {
+        self.state.borrow().keep_open
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.state.borrow().paused
+    }
+
+    pub fn is_privacy_curtain_visible(&self) -> bool {
+        self.privacy_curtain.is_visible()
+    }
+
+    pub fn visible_item_count(&self) -> usize {
+        self.state.borrow().visible_items.len()
+    }
+
+    pub fn search_entry(&self) -> gtk::Entry {
+        self.search.clone()
+    }
+
+    pub fn click_master_tab_btn(&self, idx: usize) {
+        if let Some(mb) = self.master_btns.get(idx) {
+            mb.btn.clicked();
+        }
+    }
+
+    pub fn click_dump_btn(&self) {
+        self.dump_btn.btn.clicked();
+    }
+
+    pub fn click_settings_btn(&self) {
+        self.settings_btn.btn.clicked();
+    }
+
+    pub fn click_pause_btn(&self) {
+        self.pause_btn.clicked();
+    }
+
+    pub fn click_keep_btn(&self) {
+        self.keep_btn.clicked();
+    }
+
+    pub fn click_filter_pill(&self, key: &str) {
+        if let Some(btn) = self.filter_btns.get(key) {
+            btn.clicked();
+        }
+    }
+
+    pub fn set_child_popup_open(&self, open: bool) {
+        let mut st = self.state.borrow_mut();
+        if open {
+            st.child_popup_count = st.child_popup_count.saturating_add(1);
+        } else {
+            st.child_popup_count = st.child_popup_count.saturating_sub(1);
+        }
+    }
+
+    pub fn has_open_child_popup(&self) -> bool {
+        let st = self.state.borrow();
+        st.modal_open || st.context_menu_open || st.child_popup_count > 0
+    }
+
+    fn is_pointer_inside_popup(&self) -> bool {
+        if !self.window.is_visible() {
+            return false;
+        }
+        if let Some((px, py)) = self.x11.borrow().get_pointer_pos() {
+            let (wx, wy) = self.window.position();
+            let (ww, wh) = self.window.size();
+            let left = wx + SHADOW_MARGIN;
+            let top = wy + SHADOW_MARGIN;
+            let right = wx + ww - SHADOW_MARGIN;
+            let bottom = wy + wh - SHADOW_MARGIN;
+            return px >= left && px <= right && py >= top && py <= bottom;
+        }
+        self.state.borrow().under_mouse
+    }
+
+    fn own_xid(&self) -> u64 {
+        self.window
+            .window()
+            .map(|gw| gdk_window_xid(&gw))
+            .unwrap_or(0)
+    }
+
+    fn activate_popup_window(&self) {
+        if let Some(gdk_win) = self.window.window() {
+            let ts = gdk_x11_server_time(&gdk_win);
+            gdk_x11_set_user_time(&gdk_win, ts);
+            self.window.present_with_time(ts);
+            let xid = gdk_window_xid(&gdk_win);
+            if xid != 0 {
+                self.x11.borrow().activate_window_with_time(xid, ts, true);
+            }
+        } else {
+            self.window.present_with_time(0);
+        }
+    }
+
+    fn on_privacy_curtain_hovered(&self) {
+        if self.privacy_curtain.is_visible() {
+            let blocked = self.config.borrow().anti_screenshot
+                && X11Bridge::detect_active_screenshot_tool().is_some();
+            if !blocked {
+                self.privacy_curtain.fade_out(true);
+            }
+        }
+    }
+
+    fn handle_focus_lost(&self) {
+        let (keep, resizing, elapsed, anti_ss) = {
+            let st = self.state.borrow();
+            (
+                st.keep_open,
+                st.user_resizing,
+                st.shown_at.elapsed().as_secs_f64(),
+                self.config.borrow().anti_screenshot,
+            )
+        };
+        if !self.window.is_visible() || self.has_open_child_popup() || resizing {
+            return;
+        }
+        if keep {
+            if !self.is_pointer_inside_popup() {
+                self.privacy_curtain
+                    .fade_in("Hover or click to reveal clipboard content", true);
+            }
+        } else if (anti_ss && elapsed > 0.12) || elapsed > 0.22 {
+            self.dismiss();
+        } else {
+            // Transient focus drop during GNOME Super+V keybinding ungrab: re-activate cleanly
+            let p = self.clone();
+            glib::timeout_add_local_once(Duration::from_millis(25), move || {
+                if p.window.is_visible() && !p.window.is_active() && !p.has_open_child_popup() {
+                    p.activate_popup_window();
+                }
+            });
+        }
     }
 
     pub fn set_update_available(&self, res: &UpdateCheckResult) {
@@ -1838,30 +2069,76 @@ impl ClipFloatPopup {
         let win_x = tx - SHADOW_MARGIN;
         let win_y = ty - SHADOW_MARGIN;
 
-        self.state.borrow_mut().shown_at = Instant::now();
+        let focus_gen = {
+            let mut st = self.state.borrow_mut();
+            st.shown_at = Instant::now();
+            st.user_resizing = false;
+            st.focus_watch_gen = st.focus_watch_gen.wrapping_add(1);
+            st.focus_watch_gen
+        };
         self.window
             .resize(vis_w + SHADOW_MARGIN * 2, vis_h + SHADOW_MARGIN * 2);
         self.window.move_(win_x, win_y);
         self.window.set_opacity(0.0);
         self.window.show();
         self.window.move_(win_x, win_y);
-        self.window.present_with_time(0);
-        if let Some(gdk_win) = self.window.window() {
-            unsafe {
-                let sym = libc::dlsym(
-                    libc::RTLD_DEFAULT,
-                    b"gdk_x11_window_get_xid\0".as_ptr() as *const libc::c_char,
-                );
-                if !sym.is_null() {
-                    let f: unsafe extern "C" fn(*mut gdk::ffi::GdkWindow) -> libc::c_ulong =
-                        std::mem::transmute(sym);
-                    use glib::translate::ToGlibPtr;
-                    let xid = f(gdk_win.to_glib_none().0) as u64;
-                    if xid != 0 {
-                        self.x11.borrow().activate_window(xid);
+        self.activate_popup_window();
+
+        // Post-map re-activation (once Mutter processes MapRequest) so keyboard focus lands cleanly
+        {
+            let p = self.clone();
+            let focus_search = !open_dump;
+            glib::timeout_add_local_once(Duration::from_millis(28), move || {
+                if !p.window.is_visible() || p.state.borrow().focus_watch_gen != focus_gen {
+                    return;
+                }
+                if !p.window.is_active() {
+                    p.activate_popup_window();
+                }
+                if focus_search && p.current_page_name() == PAGE_MAIN {
+                    p.search.grab_focus();
+                }
+            });
+        }
+
+        // Lightweight X11 focus watchdog (active ONLY while popup is visible):
+        // guarantees popup auto-dismisses if another window becomes active even if Mutter
+        // suppressed initial FocusIn or dropped an early FocusOut.
+        {
+            let p = self.clone();
+            glib::timeout_add_local(Duration::from_millis(120), move || {
+                let (keep, resizing, elapsed, gen_ok) = {
+                    let st = p.state.borrow();
+                    (
+                        st.keep_open,
+                        st.user_resizing,
+                        st.shown_at.elapsed().as_secs_f64(),
+                        st.focus_watch_gen == focus_gen,
+                    )
+                };
+                if !gen_ok || !p.window.is_visible() {
+                    return glib::ControlFlow::Break;
+                }
+                if p.has_open_child_popup() || resizing || elapsed < 0.35 {
+                    return glib::ControlFlow::Continue;
+                }
+                let active_win = p.x11.borrow().get_active_window();
+                let own_xid = p.own_xid();
+                if active_win != 0 && own_xid != 0 && active_win != own_xid {
+                    if keep {
+                        if !p.is_pointer_inside_popup() && !p.privacy_curtain.is_visible() {
+                            p.privacy_curtain.fade_in(
+                                "Hover or click to reveal clipboard content",
+                                true,
+                            );
+                        }
+                    } else {
+                        p.dismiss();
+                        return glib::ControlFlow::Break;
                     }
                 }
-            }
+                glib::ControlFlow::Continue
+            });
         }
 
         // Smooth 110ms fade-in
@@ -1890,6 +2167,11 @@ impl ClipFloatPopup {
     }
 
     pub fn dismiss(&self) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.user_resizing = false;
+            st.focus_watch_gen = st.focus_watch_gen.wrapping_add(1);
+        }
         if self.window.is_visible() {
             self.privacy_curtain.fade_out(false);
             self.gif_tab.set_animations_active(false);
@@ -1940,8 +2222,10 @@ impl ClipFloatPopup {
     }
 
     fn reveal_privacy_curtain(&self, animate: bool) {
-        self.state.borrow_mut().curtain_leave_gen =
-            self.state.borrow().curtain_leave_gen.wrapping_add(1);
+        {
+            let mut st = self.state.borrow_mut();
+            st.curtain_leave_gen = st.curtain_leave_gen.wrapping_add(1);
+        }
         self.privacy_curtain.fade_out(animate);
         if self.config.borrow().anti_screenshot {
             if let Some(tool) = X11Bridge::detect_active_screenshot_tool() {
@@ -2524,24 +2808,7 @@ impl ClipFloatPopup {
         let text = entry.text().to_string();
         dialog.close();
         self.state.borrow_mut().modal_open = false;
-        self.window.present_with_time(0);
-        if let Some(gdk_win) = self.window.window() {
-            unsafe {
-                let sym = libc::dlsym(
-                    libc::RTLD_DEFAULT,
-                    b"gdk_x11_window_get_xid\0".as_ptr() as *const libc::c_char,
-                );
-                if !sym.is_null() {
-                    let f: unsafe extern "C" fn(*mut gdk::ffi::GdkWindow) -> libc::c_ulong =
-                        std::mem::transmute(sym);
-                    use glib::translate::ToGlibPtr;
-                    let xid = f(gdk_win.to_glib_none().0) as u64;
-                    if xid != 0 {
-                        self.x11.borrow().activate_window(xid);
-                    }
-                }
-            }
-        }
+        self.activate_popup_window();
 
         if resp != gtk::ResponseType::Ok {
             return;
@@ -2718,8 +2985,10 @@ impl ClipFloatPopup {
             sc.add_class("keep-active");
         } else {
             sc.remove_class("keep-active");
-            self.state.borrow_mut().curtain_leave_gen =
-                self.state.borrow().curtain_leave_gen.wrapping_add(1);
+            {
+                let mut st = self.state.borrow_mut();
+                st.curtain_leave_gen = st.curtain_leave_gen.wrapping_add(1);
+            }
             if self.privacy_curtain.is_visible() {
                 let blocked = self.config.borrow().anti_screenshot
                     && X11Bridge::detect_active_screenshot_tool().is_some();
@@ -2837,24 +3106,7 @@ impl ClipFloatPopup {
         let chosen = dialog.filename();
         dialog.close();
         self.state.borrow_mut().modal_open = false;
-        self.window.present_with_time(0);
-        if let Some(gdk_win) = self.window.window() {
-            unsafe {
-                let sym = libc::dlsym(
-                    libc::RTLD_DEFAULT,
-                    b"gdk_x11_window_get_xid\0".as_ptr() as *const libc::c_char,
-                );
-                if !sym.is_null() {
-                    let f: unsafe extern "C" fn(*mut gdk::ffi::GdkWindow) -> libc::c_ulong =
-                        std::mem::transmute(sym);
-                    use glib::translate::ToGlibPtr;
-                    let xid = f(gdk_win.to_glib_none().0) as u64;
-                    if xid != 0 {
-                        self.x11.borrow().activate_window(xid);
-                    }
-                }
-            }
-        }
+        self.activate_popup_window();
 
         if resp == gtk::ResponseType::Accept {
             if let Some(path) = chosen {
@@ -2898,24 +3150,7 @@ impl ClipFloatPopup {
         let dest = dialog.filename();
         dialog.close();
         self.state.borrow_mut().modal_open = false;
-        self.window.present_with_time(0);
-        if let Some(gdk_win) = self.window.window() {
-            unsafe {
-                let sym = libc::dlsym(
-                    libc::RTLD_DEFAULT,
-                    b"gdk_x11_window_get_xid\0".as_ptr() as *const libc::c_char,
-                );
-                if !sym.is_null() {
-                    let f: unsafe extern "C" fn(*mut gdk::ffi::GdkWindow) -> libc::c_ulong =
-                        std::mem::transmute(sym);
-                    use glib::translate::ToGlibPtr;
-                    let xid = f(gdk_win.to_glib_none().0) as u64;
-                    if xid != 0 {
-                        self.x11.borrow().activate_window(xid);
-                    }
-                }
-            }
-        }
+        self.activate_popup_window();
 
         if resp == gtk::ResponseType::Accept {
             if let Some(d) = dest {
@@ -3035,6 +3270,15 @@ impl ClipFloatPopup {
             }
             return false;
         }
+        if cur_page == PAGE_EDIT {
+            if ctrl
+                && (kv == gdk::keys::constants::Return || kv == gdk::keys::constants::KP_Enter)
+            {
+                self.edit_drawer.trigger_save_and_paste();
+                return true;
+            }
+            return false;
+        }
         if cur_page != PAGE_MAIN {
             return false;
         }
@@ -3050,6 +3294,9 @@ impl ClipFloatPopup {
 
         let active_tab = self.state.borrow().active_master_tab;
         if active_tab != TAB_CLIPBOARD {
+            if active_tab == TAB_GIF && self.gif_tab.has_input_focus() {
+                return false;
+            }
             let empty_search = self.search.text().is_empty();
             if kv == gdk::keys::constants::Return || kv == gdk::keys::constants::KP_Enter {
                 return match active_tab {

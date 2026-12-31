@@ -17,7 +17,7 @@ use crate::classifier::{
 };
 use crate::icons::{render_svg_surface, svg_gtk_image};
 use crate::storage::ClipboardItem;
-use crate::styles::{cairo_rounded_rect, PIN_GOLD};
+use crate::styles::{cairo_rounded_rect, connect_draw_after, PIN_GOLD};
 
 pub fn format_commas(n: usize) -> String {
     let s = n.to_string();
@@ -32,13 +32,33 @@ pub fn format_commas(n: usize) -> String {
     out
 }
 
+/// Set a named cursor strictly on a widget's OWN `GdkWindow` (never mutating the top-level window!).
+pub fn set_named_cursor(w: &impl WidgetExt, cursor_name: &'static str) {
+    if w.has_window() {
+        w.connect_realize(move |widget| {
+            if let Some(win) = widget.window() {
+                if win.window_type() != gdk::WindowType::Toplevel {
+                    let disp = win.display();
+                    win.set_cursor(gdk::Cursor::from_name(&disp, cursor_name).as_ref());
+                }
+            }
+        });
+    } else {
+        w.add_events(gdk::EventMask::ENTER_NOTIFY_MASK);
+        w.connect_enter_notify_event(move |_, ev| {
+            if let Some(win) = ev.window() {
+                if win.window_type() != gdk::WindowType::Toplevel {
+                    let disp = win.display();
+                    win.set_cursor(gdk::Cursor::from_name(&disp, cursor_name).as_ref());
+                }
+            }
+            glib::Propagation::Proceed
+        });
+    }
+}
+
 pub fn set_pointer_cursor(w: &impl WidgetExt) {
-    w.connect_realize(|widget| {
-        if let Some(win) = widget.window() {
-            let disp = win.display();
-            win.set_cursor(gdk::Cursor::from_name(&disp, "pointer").as_ref());
-        }
-    });
+    set_named_cursor(w, "pointer");
 }
 
 pub fn open_url_external(raw_url: &str) {
@@ -212,29 +232,30 @@ fn build_rounded_thumb(blob_path: Option<&Path>, width: i32, height: i32) -> gtk
 }
 
 /// Monochrome check circle (solid white + dark check when selected).
+/// Uses `GtkDrawingArea` directly (owns its own `GdkWindow`) for reliable clicks & scoped cursor.
 #[derive(Clone)]
 struct SelectCircle {
-    widget: gtk::EventBox,
-    area: gtk::DrawingArea,
+    widget: gtk::DrawingArea,
     checked: Rc<Cell<bool>>,
 }
 
 impl SelectCircle {
     fn new(initial: bool, on_click: Rc<dyn Fn()>) -> Self {
-        let ebox = gtk::EventBox::new();
-        ebox.set_visible_window(false);
-        ebox.set_size_request(20, 20);
-        ebox.set_valign(gtk::Align::Center);
-        set_pointer_cursor(&ebox);
-
         let area = gtk::DrawingArea::new();
         area.set_size_request(20, 20);
-        ebox.add(&area);
+        area.set_valign(gtk::Align::Center);
+        area.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::BUTTON_RELEASE_MASK
+                | gdk::EventMask::LEAVE_NOTIFY_MASK,
+        );
+        set_pointer_cursor(&area);
 
         let checked = Rc::new(Cell::new(initial));
         let c_draw = Rc::clone(&checked);
         area.connect_draw(move |_, cr| {
             if c_draw.get() {
+                cr.new_sub_path();
                 cr.arc(10.0, 10.0, 8.5, 0.0, std::f64::consts::TAU);
                 cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
                 let _ = cr.fill();
@@ -248,6 +269,7 @@ impl SelectCircle {
                 cr.line_to(14.0, 7.0);
                 let _ = cr.stroke();
             } else {
+                cr.new_sub_path();
                 cr.arc(10.0, 10.0, 8.5, 0.0, std::f64::consts::TAU);
                 cr.set_source_rgba(1.0, 1.0, 1.0, 175.0 / 255.0);
                 cr.set_line_width(1.4);
@@ -256,17 +278,42 @@ impl SelectCircle {
             glib::Propagation::Proceed
         });
 
-        ebox.connect_button_release_event(move |_, ev| {
-            if ev.button() == 1 {
-                on_click();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
+        let pressed = Rc::new(Cell::new(false));
+        {
+            let pr = Rc::clone(&pressed);
+            area.connect_button_press_event(move |_, ev| {
+                if ev.button() == 1 {
+                    pr.set(true);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let pr = Rc::clone(&pressed);
+            area.connect_button_release_event(move |w, ev| {
+                if ev.button() == 1 && pr.replace(false) {
+                    let (x, y) = ev.position();
+                    let aw = w.allocated_width() as f64;
+                    let ah = w.allocated_height() as f64;
+                    if x >= 0.0 && y >= 0.0 && x <= aw && y <= ah {
+                        on_click();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let pr = Rc::clone(&pressed);
+            area.connect_leave_notify_event(move |_, _| {
+                pr.set(false);
+                glib::Propagation::Proceed
+            });
+        }
 
         Self {
-            widget: ebox,
-            area,
+            widget: area,
             checked,
         }
     }
@@ -274,7 +321,7 @@ impl SelectCircle {
     fn set_checked(&self, val: bool) {
         if self.checked.get() != val {
             self.checked.set(val);
-            self.area.queue_draw();
+            self.widget.queue_draw();
         }
     }
 }
@@ -344,7 +391,6 @@ pub struct ClipboardCard {
     pub widget: gtk::EventBox,
     card_frame: gtk::Box,
     inner_row: gtk::Box,
-    bar_overlay: gtk::DrawingArea,
     select_circle: SelectCircle,
     pinned_indicator: gtk::Image,
     index_lbl: gtk::Label,
@@ -384,9 +430,6 @@ impl ClipboardCard {
         );
         set_pointer_cursor(&ebox);
 
-        let overlay = gtk::Overlay::new();
-        ebox.add(&overlay);
-
         let card_frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         card_frame.style_context().add_class("clipboard-card");
         if highlighted {
@@ -395,7 +438,7 @@ impl ClipboardCard {
         if multi_selected {
             card_frame.style_context().add_class("multi-selected");
         }
-        overlay.add(&card_frame);
+        ebox.add(&card_frame);
 
         let inner_row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
         inner_row.set_margin_top(8);
@@ -409,25 +452,20 @@ impl ClipboardCard {
         let sm_rc = Rc::new(Cell::new(selection_mode));
         let hov_rc = Rc::new(Cell::new(false));
 
-        // 3px white vertical highlight bar painted in the left gutter (x=8..11) — zero content shift!
-        let bar_overlay = gtk::DrawingArea::new();
-        bar_overlay.set_halign(gtk::Align::Fill);
-        bar_overlay.set_valign(gtk::Align::Fill);
+        // 3px white vertical highlight bar painted AFTER card_frame via G_CONNECT_AFTER
+        // (zero GtkOverlay / zero click-blocking GdkWindow, zero content shift!)
         let hl_draw = Rc::clone(&hl_rc);
         let ms_draw = Rc::clone(&ms_rc);
         let sm_draw = Rc::clone(&sm_rc);
-        bar_overlay.connect_draw(move |da, cr| {
+        connect_draw_after(&card_frame, move |w, cr| {
             if hl_draw.get() && !sm_draw.get() && !ms_draw.get() {
-                let h = da.allocated_height() as f64;
+                let h = w.allocated_height() as f64;
                 let bar_h = (h - 18.0).max(12.0);
                 cairo_rounded_rect(cr, 8.0, 9.0, 3.0, bar_h, 1.5);
                 cr.set_source_rgba(245.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0, 1.0);
                 let _ = cr.fill();
             }
-            glib::Propagation::Proceed
         });
-        overlay.add_overlay(&bar_overlay);
-        overlay.set_overlay_pass_through(&bar_overlay, true);
 
         let item_id = item.id;
         let sel_cb = Rc::clone(&callbacks.on_select_toggled);
@@ -756,7 +794,6 @@ impl ClipboardCard {
             widget: ebox.clone(),
             card_frame,
             inner_row,
-            bar_overlay,
             select_circle,
             pinned_indicator,
             index_lbl,
@@ -778,7 +815,9 @@ impl ClipboardCard {
 
         card.sync_action_visibility(false);
 
-        // Hover tracking (ignore NotifyType::Inferior so moving onto child buttons doesn't flicker!)
+        let pressed_btn1 = Rc::new(Cell::new(false));
+
+        // Hover tracking (handles sibling child GtkButton input-only windows without flickering!)
         {
             let c = card.clone();
             ebox.connect_enter_notify_event(move |_, ev| {
@@ -793,21 +832,38 @@ impl ClipboardCard {
         }
         {
             let c = card.clone();
-            ebox.connect_leave_notify_event(move |_, ev| {
+            let pr = Rc::clone(&pressed_btn1);
+            ebox.connect_leave_notify_event(move |w, ev| {
                 if ev.detail() == gdk::NotifyType::Inferior {
                     return glib::Propagation::Proceed;
                 }
+                let (x, y) = ev.position();
+                let alloc = w.allocation();
+                if x > 1.0
+                    && y > 1.0
+                    && x < (alloc.width() as f64 - 1.0)
+                    && y < (alloc.height() as f64 - 1.0)
+                {
+                    return glib::Propagation::Proceed;
+                }
+                pr.set(false);
                 c.hovered.set(false);
                 c.sync_action_visibility(true);
                 glib::Propagation::Proceed
             });
         }
 
-        // Left-click paste/copy/select & Right-click Liquid Graphite context menu
+        // Left-click paste/copy/select (requires press+release inside card) & Right-click menu
         {
             let c = card.clone();
+            let pr = Rc::clone(&pressed_btn1);
             ebox.connect_button_press_event(move |_, ev| {
+                if ev.button() == 1 {
+                    pr.set(true);
+                    return glib::Propagation::Stop;
+                }
                 if ev.button() == 3 {
+                    pr.set(false);
                     c.show_context_menu(ev);
                     return glib::Propagation::Stop;
                 }
@@ -816,8 +872,9 @@ impl ClipboardCard {
         }
         {
             let c = card.clone();
+            let pr = Rc::clone(&pressed_btn1);
             ebox.connect_button_release_event(move |w, ev| {
-                if ev.button() == 1 {
+                if ev.button() == 1 && pr.replace(false) {
                     let (x, y) = ev.position();
                     let alloc = w.allocation();
                     if x >= 0.0
@@ -891,7 +948,7 @@ impl ClipboardCard {
             sc.remove_class("highlighted");
         }
         self.sync_action_visibility(true);
-        self.bar_overlay.queue_draw();
+        self.card_frame.queue_draw();
     }
 
     pub fn set_multi_selected(&self, selected: bool, selection_mode: bool) {
@@ -908,7 +965,7 @@ impl ClipboardCard {
             sc.remove_class("multi-selected");
         }
         self.sync_action_visibility(false);
-        self.bar_overlay.queue_draw();
+        self.card_frame.queue_draw();
     }
 
     fn show_context_menu(&self, ev: &gdk::EventButton) {

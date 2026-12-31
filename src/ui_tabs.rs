@@ -491,7 +491,7 @@ impl EmojiTab {
 
         clear_container(&self.scroll);
         let grid = gtk::Grid::new();
-        grid.set_column_spacing(5);
+        grid.set_column_spacing(4);
         grid.set_row_spacing(5);
         grid.set_margin_top(2);
         grid.set_margin_end(4);
@@ -554,7 +554,7 @@ impl EmojiTab {
             btn.style_context().add_class("emoji-tile");
             btn.set_relief(gtk::ReliefStyle::None);
             btn.set_can_focus(false);
-            btn.set_size_request(42, 44);
+            btn.set_size_request(40, 42);
             set_pointer_cursor(&btn);
 
             let first_word = kw.split_whitespace().next().unwrap_or("Emoji");
@@ -705,8 +705,7 @@ struct GifTileInner {
 
 #[derive(Clone)]
 struct ModernGifTile {
-    widget: gtk::EventBox,
-    area: gtk::DrawingArea,
+    widget: gtk::DrawingArea,
     inner: Rc<RefCell<GifTileInner>>,
 }
 
@@ -718,23 +717,18 @@ impl ModernGifTile {
         on_click: Rc<dyn Fn(GifRecord)>,
         on_fav: Rc<dyn Fn(GifRecord)>,
     ) -> Self {
-        let ebox = gtk::EventBox::new();
-        ebox.set_visible_window(false);
-        ebox.set_size_request(-1, 114);
-        ebox.set_hexpand(true);
-        ebox.set_tooltip_text(Some(&entry.title));
-        ebox.add_events(
-            gdk::EventMask::ENTER_NOTIFY_MASK
-                | gdk::EventMask::LEAVE_NOTIFY_MASK
-                | gdk::EventMask::POINTER_MOTION_MASK
-                | gdk::EventMask::BUTTON_RELEASE_MASK,
-        );
-        set_pointer_cursor(&ebox);
-
         let area = gtk::DrawingArea::new();
         area.set_size_request(-1, 114);
         area.set_hexpand(true);
-        ebox.add(&area);
+        area.set_tooltip_text(Some(&entry.title));
+        area.add_events(
+            gdk::EventMask::ENTER_NOTIFY_MASK
+                | gdk::EventMask::LEAVE_NOTIFY_MASK
+                | gdk::EventMask::POINTER_MOTION_MASK
+                | gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::BUTTON_RELEASE_MASK,
+        );
+        set_pointer_cursor(&area);
 
         let inner = Rc::new(RefCell::new(GifTileInner {
             entry,
@@ -856,34 +850,36 @@ impl ModernGifTile {
         });
 
         let tile = Self {
-            widget: ebox.clone(),
-            area: area.clone(),
+            widget: area.clone(),
             inner: Rc::clone(&inner),
         };
 
+        let pressed_btn1 = Rc::new(std::cell::Cell::new(false));
         {
             let t = tile.clone();
-            ebox.connect_enter_notify_event(move |_, _| {
+            area.connect_enter_notify_event(move |_, _| {
                 t.inner.borrow_mut().hovered = true;
-                t.area.queue_draw();
+                t.widget.queue_draw();
                 glib::Propagation::Proceed
             });
         }
         {
             let t = tile.clone();
-            ebox.connect_leave_notify_event(move |_, _| {
+            let pr = Rc::clone(&pressed_btn1);
+            area.connect_leave_notify_event(move |_, _| {
+                pr.set(false);
                 {
                     let mut st = t.inner.borrow_mut();
                     st.hovered = false;
                     st.star_hovered = false;
                 }
-                t.area.queue_draw();
+                t.widget.queue_draw();
                 glib::Propagation::Proceed
             });
         }
         {
             let t = tile.clone();
-            ebox.connect_motion_notify_event(move |w, ev| {
+            area.connect_motion_notify_event(move |w, ev| {
                 let (x, y) = ev.position();
                 let aw = w.allocated_width() as f64;
                 let in_star = x >= aw - 31.0 && x <= aw - 7.0 && y >= 7.0 && y <= 31.0;
@@ -897,15 +893,26 @@ impl ModernGifTile {
                     }
                 };
                 if changed {
-                    t.area.queue_draw();
+                    t.widget.queue_draw();
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let pr = Rc::clone(&pressed_btn1);
+            area.connect_button_press_event(move |_, ev| {
+                if ev.button() == 1 {
+                    pr.set(true);
+                    return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
             });
         }
         {
             let t = tile.clone();
-            ebox.connect_button_release_event(move |w, ev| {
-                if ev.button() == 1 {
+            let pr = Rc::clone(&pressed_btn1);
+            area.connect_button_release_event(move |w, ev| {
+                if ev.button() == 1 && pr.replace(false) {
                     let (x, y) = ev.position();
                     let aw = w.allocated_width() as f64;
                     let ah = w.allocated_height() as f64;
@@ -953,7 +960,7 @@ impl ModernGifTile {
             }
         }
         drop(st);
-        self.area.queue_draw();
+        self.widget.queue_draw();
     }
 
     fn set_playing(&self, playing: bool) {
@@ -992,7 +999,7 @@ impl ModernGifTile {
             }
         };
         if changed {
-            self.area.queue_draw();
+            self.widget.queue_draw();
         }
     }
 
@@ -1001,7 +1008,7 @@ impl ModernGifTile {
         if st.is_fav != is_fav {
             st.is_fav = is_fav;
             drop(st);
-            self.area.queue_draw();
+            self.widget.queue_draw();
         }
     }
 
@@ -1010,7 +1017,7 @@ impl ModernGifTile {
         if st.kb_focused != focused {
             st.kb_focused = focused;
             drop(st);
-            self.area.queue_draw();
+            self.widget.queue_draw();
         }
     }
 
@@ -1027,6 +1034,7 @@ pub struct GifTabCallbacks {
     pub on_paste_image: Rc<dyn Fn(PathBuf)>,
     pub on_open_settings: Rc<dyn Fn()>,
     pub on_toast: Rc<dyn Fn(String)>,
+    pub on_child_popup_toggled: Rc<dyn Fn(bool)>,
 }
 
 struct GifState {
@@ -1143,10 +1151,20 @@ impl GifTab {
         add_bar.set_no_show_all(true);
         let add_url = gtk::Entry::new();
         add_url.style_context().add_class("drawer-input");
+        add_url.set_width_chars(1);
         add_url.set_placeholder_text(Some("URL"));
         let add_title = gtk::Entry::new();
         add_title.style_context().add_class("drawer-input");
+        add_title.set_width_chars(1);
         add_title.set_placeholder_text(Some("Name"));
+        for e in [&add_url, &add_title] {
+            let cb = Rc::clone(&callbacks.on_child_popup_toggled);
+            e.connect_populate_popup(move |_, popup| {
+                cb(true);
+                let cb_done = Rc::clone(&cb);
+                popup.connect_hide(move |_| cb_done(false));
+            });
+        }
         let save_btn = gtk::Button::with_label("Save");
         save_btn.style_context().add_class("white-chip-btn");
         save_btn.set_relief(gtk::ReliefStyle::None);
@@ -1278,6 +1296,14 @@ impl GifTab {
             save_btn.connect_clicked(move |_| t.save_custom_gif());
         }
         {
+            let t = tab.clone();
+            add_url.connect_activate(move |_| t.save_custom_gif());
+        }
+        {
+            let t = tab.clone();
+            add_title.connect_activate(move |_| t.save_custom_gif());
+        }
+        {
             let cb = Rc::clone(&tab.callbacks.on_open_settings);
             api_link.connect_clicked(move |_| cb());
         }
@@ -1295,6 +1321,10 @@ impl GifTab {
 
         tab.sync_controls();
         tab
+    }
+
+    pub fn has_input_focus(&self) -> bool {
+        self.add_bar.is_visible() && (self.add_url.has_focus() || self.add_title.has_focus())
     }
 
     pub fn set_animations_active(&self, active: bool) {

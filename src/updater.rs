@@ -362,7 +362,6 @@ pub fn apply_https_update(
     target_app_dir: Option<&Path>,
     target_bin_dir: Option<&Path>,
 ) -> (bool, String) {
-    let app_dir = target_app_dir.map(PathBuf::from).unwrap_or_else(get_app_dir);
     let bin_dir = target_bin_dir
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".local/bin"));
@@ -411,6 +410,8 @@ pub fn apply_https_update(
     // Check if archive ships prebuilt binaries (`bin/clipfloat`) OR compile via cargo
     let prebuilt_main = repo_dir.join("bin/clipfloat");
     let prebuilt_trig = repo_dir.join("bin/clipfloat-trigger");
+    let target_dir = PathBuf::from(format!("/tmp/clipfloat-upd-target-{}", std::process::id()));
+    let cargo_home = PathBuf::from(format!("/tmp/clipfloat-upd-cargo-{}", std::process::id()));
     let (built_main, built_trig) = if prebuilt_main.is_file() {
         (prebuilt_main, prebuilt_trig)
     } else {
@@ -418,8 +419,8 @@ pub fn apply_https_update(
             let _ = fs::remove_dir_all(&tmp_root);
             return (false, "cargo not found in PATH to build update".to_string());
         };
-        let target_dir = PathBuf::from(format!("/tmp/clipfloat-upd-target-{}", std::process::id()));
-        let cargo_home = PathBuf::from(format!("/tmp/clipfloat-upd-cargo-{}", std::process::id()));
+        let _ = fs::create_dir_all(&target_dir);
+        let _ = fs::create_dir_all(&cargo_home);
         let status = Command::new(cargo_bin)
             .args(["build", "--release", "--locked", "--bins"])
             .current_dir(&repo_dir)
@@ -434,15 +435,15 @@ pub fn apply_https_update(
             ),
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr);
+                let detail = err
+                    .lines()
+                    .find(|l| l.trim_start().starts_with("error"))
+                    .or_else(|| err.lines().rev().find(|l| !l.trim().is_empty()))
+                    .unwrap_or("build error")
+                    .trim();
                 let _ = fs::remove_dir_all(&tmp_root);
                 let _ = fs::remove_dir_all(&target_dir);
-                return (
-                    false,
-                    format!(
-                        "Cargo build failed: {}",
-                        err.lines().last().unwrap_or("build error")
-                    ),
-                );
+                return (false, format!("Cargo build failed: {detail}"));
             }
             Err(e) => {
                 let _ = fs::remove_dir_all(&tmp_root);
@@ -454,11 +455,13 @@ pub fn apply_https_update(
 
     if !built_main.is_file() {
         let _ = fs::remove_dir_all(&tmp_root);
+        let _ = fs::remove_dir_all(&target_dir);
         return (false, "Built clipfloat binary missing".to_string());
     }
 
     if let Err(e) = fs::create_dir_all(&bin_dir) {
         let _ = fs::remove_dir_all(&tmp_root);
+        let _ = fs::remove_dir_all(&target_dir);
         return (false, format!("Cannot create bin dir: {e}"));
     }
 
@@ -474,15 +477,22 @@ pub fn apply_https_update(
 
     if let Err(e) = install_atomic(&built_main, "clipfloat") {
         let _ = fs::remove_dir_all(&tmp_root);
+        let _ = fs::remove_dir_all(&target_dir);
         return (false, format!("Install swap failed: {e}"));
     }
     if built_trig.is_file() {
         let _ = install_atomic(&built_trig, "clipfloat-trigger");
     }
 
-    write_local_version_info(&new_ver, &commit_sha, Some(&app_dir));
+    write_local_version_info(&new_ver, &commit_sha, target_app_dir);
+    if target_app_dir.is_none() {
+        let legacy_vf = get_app_dir().join(".version.json");
+        if legacy_vf.is_file() {
+            let _ = fs::remove_file(&legacy_vf);
+        }
+    }
     let _ = fs::remove_dir_all(&tmp_root);
-    let _ = fs::remove_dir_all(format!("/tmp/clipfloat-upd-target-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&target_dir);
 
     let short = if commit_sha.len() >= 7 {
         &commit_sha[..7]

@@ -1420,8 +1420,10 @@ impl ClipFloatDaemon {
                 self.schedule_empty_restore();
             }
         } else if owner != 0 && owner != last_owner {
-            self.state.borrow_mut().empty_restore_gen =
-                self.state.borrow().empty_restore_gen.wrapping_add(1);
+            {
+                let mut st = self.state.borrow_mut();
+                st.empty_restore_gen = st.empty_restore_gen.wrapping_add(1);
+            }
             if owner != my_owner {
                 let gen = {
                     let mut st = self.state.borrow_mut();
@@ -1860,7 +1862,17 @@ impl ClipFloatDaemon {
         };
         let png_bytes = pb.save_to_bufferv("png", &[]).unwrap_or_default();
         let gif_h = sha256_hex(b"img:", &png_bytes);
-        let raw_gif = fs::read(path).ok().filter(|b| b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a"));
+        let raw_gif = fs::read(path)
+            .ok()
+            .filter(|b| b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a"));
+
+        {
+            let now = Instant::now();
+            let mut st = self.state.borrow_mut();
+            st.ignore_until = now + Duration::from_millis(250);
+            st.last_internal_hash = gif_h.clone();
+            st.internal_hash_until = now + Duration::from_millis(1250);
+        }
 
         if let Some(gif_bytes) = raw_gif {
             let targets = [

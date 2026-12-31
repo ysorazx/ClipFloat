@@ -133,6 +133,7 @@ struct X11Fns {
         *mut c_uint,
     ) -> c_int,
     x_send_event: unsafe extern "C" fn(*mut c_void, c_ulong, c_int, c_long, *mut c_void) -> c_int,
+    x_set_input_focus: unsafe extern "C" fn(*mut c_void, c_ulong, c_int, c_ulong) -> c_int,
     x_flush: unsafe extern "C" fn(*mut c_void) -> c_int,
     x_sync: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
     x_keysym_to_keycode: unsafe extern "C" fn(*mut c_void, c_ulong) -> c_uchar,
@@ -315,6 +316,7 @@ impl X11Bridge {
                 load_sym(lib_x11, "XQueryTree"),
                 load_sym(lib_x11, "XQueryPointer"),
                 load_sym(lib_x11, "XSendEvent"),
+                load_sym(lib_x11, "XSetInputFocus"),
                 load_sym(lib_x11, "XFlush"),
                 load_sym(lib_x11, "XSync"),
                 load_sym(lib_x11, "XKeysymToKeycode"),
@@ -333,6 +335,7 @@ impl X11Bridge {
                     Some(x_query_tree),
                     Some(x_query_pointer),
                     Some(x_send_event),
+                    Some(x_set_input_focus),
                     Some(x_flush),
                     Some(x_sync),
                     Some(x_keysym_to_keycode),
@@ -352,6 +355,7 @@ impl X11Bridge {
                     x_query_tree,
                     x_query_pointer,
                     x_send_event,
+                    x_set_input_focus,
                     x_flush,
                     x_sync,
                     x_keysym_to_keycode,
@@ -481,6 +485,32 @@ impl X11Bridge {
         } else {
             Some((rx, ry))
         }
+    }
+
+    pub fn is_left_button_pressed(&self) -> bool {
+        if !self.available || self.is_wayland() {
+            return false;
+        }
+        let Some(fns) = self.fns.as_ref() else {
+            return false;
+        };
+        let (mut rr, mut cr) = (0 as c_ulong, 0 as c_ulong);
+        let (mut rx, mut ry, mut wx, mut wy) = (0 as c_int, 0 as c_int, 0 as c_int, 0 as c_int);
+        let mut mask: c_uint = 0;
+        let ok = unsafe {
+            (fns.x_query_pointer)(
+                self.dpy,
+                self.root,
+                &mut rr,
+                &mut cr,
+                &mut rx,
+                &mut ry,
+                &mut wx,
+                &mut wy,
+                &mut mask,
+            )
+        };
+        ok != 0 && (mask & (1 << 8)) != 0
     }
 
     pub fn get_active_window(&self) -> u64 {
@@ -672,6 +702,15 @@ impl X11Bridge {
     }
 
     pub fn activate_window(&self, win: u64) -> bool {
+        self.activate_window_with_time(win, 0, false)
+    }
+
+    pub fn activate_window_with_time(
+        &self,
+        win: u64,
+        timestamp: u32,
+        force_input_focus: bool,
+    ) -> bool {
         if !self.available || win == 0 || self.is_wayland() {
             return false;
         }
@@ -681,6 +720,8 @@ impl X11Bridge {
         let Some(&atom) = self.atoms.get("_NET_ACTIVE_WINDOW") else {
             return false;
         };
+        // source_indication = 2 (pager / WM action) prevents GNOME Mutter from
+        // blocking activation with focus-stealing prevention ("is ready" toast).
         let mut ev = XClientMessageEvent {
             type_: CLIENT_MESSAGE,
             serial: 0,
@@ -689,7 +730,7 @@ impl X11Bridge {
             window: win as c_ulong,
             message_type: atom,
             format: 32,
-            data: [1, 0, 0, 0, 0],
+            data: [2, timestamp as c_long, 0, 0, 0],
             _pad: [0u8; 96],
         };
         unsafe {
@@ -700,6 +741,10 @@ impl X11Bridge {
                 SUBSTRUCTURE_REDIRECT_MASK | SUBSTRUCTURE_NOTIFY_MASK,
                 (&mut ev as *mut XClientMessageEvent) as *mut c_void,
             );
+            if force_input_focus {
+                // RevertToParent = 2
+                (fns.x_set_input_focus)(self.dpy, win as c_ulong, 2, timestamp as c_ulong);
+            }
             (fns.x_flush)(self.dpy);
         }
         true

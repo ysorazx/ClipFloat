@@ -20,7 +20,7 @@ use crate::{REPO as APP_REPO, VERSION as APP_VERSION};
 use crate::hotkey_manager::{AVAILABLE_DUMP_HOTKEYS, AVAILABLE_HOTKEYS};
 use crate::icons::svg_gtk_image;
 use crate::storage::ClipboardItem;
-use crate::styles::{cairo_rounded_rect, ToggleSwitch, ACCENT_TEXT};
+use crate::styles::{cairo_rounded_rect, connect_draw_after, ToggleSwitch, ACCENT_TEXT};
 use crate::ui_cards::{format_commas, open_url_external, set_pointer_cursor};
 use crate::updater::{
     apply_https_update, check_for_updates, read_local_version_info, UpdateCheckResult,
@@ -33,71 +33,85 @@ static CODE_KW_RE: Lazy<Regex> = Lazy::new(|| {
     .unwrap()
 });
 
-/// Wrap any vertical ScrolledWindow with a subtle mouse-transparent Cairo top & bottom fade overlay.
-pub fn wrap_with_scroll_fade(
+/// Attach a 100% mouse-transparent Cairo top & bottom scroll-edge fade directly onto a
+/// `GtkScrolledWindow` via `G_CONNECT_AFTER` — zero `GtkOverlay`, zero click-blocking `GdkWindow`!
+pub fn attach_scroll_fade(
     scroll: &gtk::ScrolledWindow,
     top_h: f64,
     bot_h: f64,
+    inset: f64,
     rgb: (f64, f64, f64),
-) -> gtk::Overlay {
-    let overlay = gtk::Overlay::new();
-    overlay.add(scroll);
-
-    let fade = gtk::DrawingArea::new();
-    fade.set_halign(gtk::Align::Fill);
-    fade.set_valign(gtk::Align::Fill);
-
+) {
     let s_draw = scroll.clone();
     let (r, g, b) = (rgb.0 / 255.0, rgb.1 / 255.0, rgb.2 / 255.0);
-    fade.connect_draw(move |da, cr| {
+    connect_draw_after(scroll, move |w_ref, cr| {
         let vadj = s_draw.vadjustment();
         let mx = (vadj.upper() - vadj.page_size()).max(0.0);
         if mx <= 1.0 {
-            return glib::Propagation::Proceed;
+            return;
         }
         let val = vadj.value();
-        let w = da.allocated_width() as f64;
-        let h = da.allocated_height() as f64;
-        if w <= 0.0 || h <= 0.0 {
-            return glib::Propagation::Proceed;
+        let w = w_ref.allocated_width() as f64;
+        let h = w_ref.allocated_height() as f64;
+        if w <= inset * 2.0 + 12.0 || h <= inset * 2.0 + 4.0 {
+            return;
         }
-        // Leave scrollbar gutter untouched on the right edge
-        let fade_w = (w - 10.0).max(0.0);
+        // Leave the scrollbar gutter and rounded outer border untouched
+        let x0 = inset;
+        let fade_w = (w - inset - 11.0).max(0.0);
 
         if val > 0.5 {
-            let fh = top_h.min(h * 0.25);
+            let fh = top_h.min((h - inset * 2.0) * 0.25);
             let alpha = (225.0 / 255.0) * (val / 18.0).min(1.0);
-            let grad = cairo::LinearGradient::new(0.0, 0.0, 0.0, fh);
+            let grad = cairo::LinearGradient::new(0.0, inset, 0.0, inset + fh);
             grad.add_color_stop_rgba(0.0, r, g, b, alpha);
             grad.add_color_stop_rgba(0.55, r, g, b, alpha * 0.42);
             grad.add_color_stop_rgba(1.0, r, g, b, 0.0);
-            cr.rectangle(0.0, 0.0, fade_w, fh);
+            cr.rectangle(x0, inset, fade_w, fh);
             let _ = cr.set_source(&grad);
             let _ = cr.fill();
         }
         if val < mx - 0.5 {
-            let fh = bot_h.min(h * 0.25);
+            let fh = bot_h.min((h - inset * 2.0) * 0.25);
             let alpha = (230.0 / 255.0) * ((mx - val) / 18.0).min(1.0);
-            let grad = cairo::LinearGradient::new(0.0, h - fh, 0.0, h);
+            let y1 = h - inset;
+            let grad = cairo::LinearGradient::new(0.0, y1 - fh, 0.0, y1);
             grad.add_color_stop_rgba(0.0, r, g, b, 0.0);
             grad.add_color_stop_rgba(0.48, r, g, b, alpha * 0.48);
             grad.add_color_stop_rgba(1.0, r, g, b, alpha);
-            cr.rectangle(0.0, h - fh, fade_w, fh);
+            cr.rectangle(x0, y1 - fh, fade_w, fh);
             let _ = cr.set_source(&grad);
             let _ = cr.fill();
         }
-        glib::Propagation::Proceed
     });
 
     let vadj = scroll.vadjustment();
-    let f1 = fade.clone();
-    vadj.connect_value_changed(move |_| f1.queue_draw());
-    let f2 = fade.clone();
-    vadj.connect_changed(move |_| f2.queue_draw());
+    let s1 = scroll.clone();
+    vadj.connect_value_changed(move |_| s1.queue_draw());
+    let s2 = scroll.clone();
+    vadj.connect_changed(move |_| s2.queue_draw());
+}
 
-    overlay.add_overlay(&fade);
-    overlay.set_overlay_pass_through(&fade, true);
-    overlay
+fn attach_combo_popup_guard(combo: &gtk::ComboBoxText, on_toggle: Rc<dyn Fn(bool)>) {
+    combo.connect_popup_shown_notify(move |c| {
+        on_toggle(c.is_popup_shown());
+    });
+}
+
+fn attach_entry_popup_guard(entry: &gtk::Entry, on_toggle: Rc<dyn Fn(bool)>) {
+    entry.connect_populate_popup(move |_, popup| {
+        on_toggle(true);
+        let cb = Rc::clone(&on_toggle);
+        popup.connect_hide(move |_| cb(false));
+    });
+}
+
+fn attach_textview_popup_guard(tv: &gtk::TextView, on_toggle: Rc<dyn Fn(bool)>) {
+    tv.connect_populate_popup(move |_, popup| {
+        on_toggle(true);
+        let cb = Rc::clone(&on_toggle);
+        popup.connect_hide(move |_| cb(false));
+    });
 }
 
 /// Prevent mouse-wheel scrolling in Settings from accidentally changing sliders, spinboxes, or combos!
@@ -154,6 +168,7 @@ pub struct DumpDrawerCallbacks {
     pub on_export: Rc<dyn Fn(String, String, String)>,
     pub on_prefs_changed: Rc<dyn Fn(String, String, String)>,
     pub items_provider: Rc<dyn Fn(&str) -> Vec<ClipboardItem>>,
+    pub on_child_popup_toggled: Rc<dyn Fn(bool)>,
 }
 
 struct DumpState {
@@ -293,9 +308,11 @@ impl DumpDrawer {
         let custom_sep = gtk::Entry::new();
         custom_sep.style_context().add_class("drawer-input");
         custom_sep.style_context().add_class("custom-sep-input");
+        custom_sep.set_width_chars(1);
         custom_sep.set_size_request(-1, 28);
         custom_sep.set_text(&encode_escape_separator(&init_sep));
         custom_sep.set_placeholder_text(Some(r"e.g. \n  or  \t  or   --- "));
+        attach_entry_popup_guard(&custom_sep, Rc::clone(&callbacks.on_child_popup_toggled));
         custom_row.pack_start(&custom_sep, true, true, 0);
         sep_grp.pack_start(&custom_row, false, false, 0);
         lay.pack_start(&sep_grp, false, false, 0);
@@ -327,8 +344,8 @@ impl DumpDrawer {
         prev_scroll.set_propagate_natural_width(false);
         prev_scroll.set_size_request(-1, 64);
         prev_scroll.add(&preview_tv);
-        let prev_overlay = wrap_with_scroll_fade(&prev_scroll, 16.0, 18.0, (29.0, 30.0, 32.0));
-        prev_grp.pack_start(&prev_overlay, true, true, 0);
+        attach_scroll_fade(&prev_scroll, 16.0, 18.0, 2.0, (29.0, 30.0, 32.0));
+        prev_grp.pack_start(&prev_scroll, true, true, 0);
 
         let img_note = gtk::Label::new(None);
         img_note.style_context().add_class("meta-label");
@@ -504,9 +521,10 @@ impl DumpDrawer {
             });
             sel_btn.set_sensitive(selected_count > 0);
         }
+        let sep_snapshot = self.state.borrow().separator.clone();
         self.state.borrow_mut().syncing = true;
         self.custom_sep
-            .set_text(&encode_escape_separator(&self.state.borrow().separator));
+            .set_text(&encode_escape_separator(&sep_snapshot));
         self.custom_sep.select_region(0, 0);
         self.state.borrow_mut().syncing = false;
         self.sync_chip_states();
@@ -696,6 +714,7 @@ pub struct SettingsDrawerCallbacks {
     pub on_restart_after_update: Rc<dyn Fn()>,
     pub on_update_badge_changed: Rc<dyn Fn(bool)>,
     pub on_auto_update_enabled: Rc<dyn Fn()>,
+    pub on_child_popup_toggled: Rc<dyn Fn(bool)>,
 }
 
 struct SettingsState {
@@ -893,6 +912,7 @@ impl SettingsDrawer {
             hotkey_combo.append(Some(binding), label);
         }
         make_scroll_safe(&hotkey_combo, &scroll);
+        attach_combo_popup_guard(&hotkey_combo, Rc::clone(&callbacks.on_child_popup_toggled));
         let apply_hk = gtk::Button::with_label("Apply");
         apply_hk.style_context().add_class("secondary-btn");
         apply_hk.set_relief(gtk::ReliefStyle::None);
@@ -917,6 +937,7 @@ impl SettingsDrawer {
             dump_hk_combo.append(Some(binding), label);
         }
         make_scroll_safe(&dump_hk_combo, &scroll);
+        attach_combo_popup_guard(&dump_hk_combo, Rc::clone(&callbacks.on_child_popup_toggled));
         let apply_dhk = gtk::Button::with_label("Apply");
         apply_dhk.style_context().add_class("secondary-btn");
         apply_dhk.set_relief(gtk::ReliefStyle::None);
@@ -1023,6 +1044,8 @@ impl SettingsDrawer {
         let ign_lbl = gtk::Label::new(Some("Ignored apps (comma-separated):"));
         let ignored_edit = gtk::Entry::new();
         ignored_edit.style_context().add_class("drawer-input");
+        ignored_edit.set_width_chars(1);
+        attach_entry_popup_guard(&ignored_edit, Rc::clone(&callbacks.on_child_popup_toggled));
         sec_ign.pack_start(&ign_lbl, false, false, 0);
         sec_ign.pack_start(&ignored_edit, true, true, 0);
         lay.pack_start(&sec_ign, false, false, 0);
@@ -1043,11 +1066,14 @@ impl SettingsDrawer {
         gif_prov_combo.append(Some("klipy"), "KLIPY (Free Tenor alternative)");
         gif_prov_combo.append(Some("giphy"), "GIPHY (Free beta key)");
         make_scroll_safe(&gif_prov_combo, &scroll);
+        attach_combo_popup_guard(&gif_prov_combo, Rc::clone(&callbacks.on_child_popup_toggled));
 
         let gif_key_edit = gtk::Entry::new();
         gif_key_edit.style_context().add_class("drawer-input");
+        gif_key_edit.set_width_chars(1);
         gif_key_edit.set_placeholder_text(Some("Optional API key…"));
         gif_key_edit.set_visibility(false);
+        attach_entry_popup_guard(&gif_key_edit, Rc::clone(&callbacks.on_child_popup_toggled));
         gif_row.pack_start(&gif_prov_combo, true, true, 0);
         gif_row.pack_start(&gif_key_edit, true, true, 0);
         sec_gif.pack_start(&gif_row, false, false, 0);
@@ -1858,10 +1884,15 @@ pub struct EditDrawer {
     editor: gtk::TextView,
     buf: gtk::TextBuffer,
     kw_tag: gtk::TextTag,
+    on_save: Rc<dyn Fn(i64, String, bool)>,
 }
 
 impl EditDrawer {
-    pub fn new(on_back: Rc<dyn Fn()>, on_save: Rc<dyn Fn(i64, String, bool)>) -> Self {
+    pub fn new(
+        on_back: Rc<dyn Fn()>,
+        on_save: Rc<dyn Fn(i64, String, bool)>,
+        on_child_popup_toggled: Rc<dyn Fn(bool)>,
+    ) -> Self {
         let lay = gtk::Box::new(gtk::Orientation::Vertical, 10);
         lay.set_margin_start(2);
         lay.set_margin_end(2);
@@ -1879,6 +1910,7 @@ impl EditDrawer {
         let editor = gtk::TextView::with_buffer(&buf);
         editor.style_context().add_class("drawer-editor");
         editor.set_wrap_mode(gtk::WrapMode::WordChar);
+        attach_textview_popup_guard(&editor, on_child_popup_toggled);
 
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.style_context().add_class("drawer-editor-wrap");
@@ -1916,6 +1948,7 @@ impl EditDrawer {
             editor,
             buf: buf.clone(),
             kw_tag: kw_tag.clone(),
+            on_save: Rc::clone(&on_save),
         };
 
         // Live sky-cyan keyword highlighting
@@ -1968,6 +2001,13 @@ impl EditDrawer {
             .text(&s, &e, true)
             .map(|g| g.to_string())
             .unwrap_or_default()
+    }
+
+    pub fn trigger_save_and_paste(&self) {
+        let id = self.item_id.get();
+        if id > 0 {
+            (self.on_save)(id, self.current_text(), true);
+        }
     }
 
     pub fn load_item(&self, item: &ClipboardItem) {

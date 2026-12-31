@@ -1,5 +1,6 @@
 //! ClipFloat Graphite — Pixel-exact Liquid Glass Dark GTK3 CSS, bundled fonts & Cairo ToggleSwitch.
 
+use gdk::prelude::*;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::ffi::CString;
@@ -121,7 +122,7 @@ button.master-tab-btn {
     border: 1px solid transparent;
     border-radius: 10px;
     padding: 0px 0px 2px 0px;
-    min-width: 39px;
+    min-width: 37px;
     min-height: 33px;
     color: #D0D2D8;
 }
@@ -142,8 +143,8 @@ button.header-icon-btn {
     background-image: none;
     border: 1px solid transparent;
     border-radius: 9px;
-    min-width: 32px;
-    min-height: 32px;
+    min-width: 31px;
+    min-height: 31px;
     padding: 0px;
 }
 button.header-icon-btn:hover {
@@ -570,8 +571,8 @@ button.emoji-tile {
     padding: 2px;
     font-size: 10px;
     color: #D0D2D8;
-    min-width: 38px;
-    min-height: 40px;
+    min-width: 34px;
+    min-height: 36px;
 }
 button.emoji-tile:hover, button.emoji-tile.kb-focused {
     background-color: #2D2F33;
@@ -809,11 +810,54 @@ pub fn cairo_rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r
     cr.close_path();
 }
 
+/// Connect a Cairo draw callback with `G_CONNECT_AFTER` directly onto any GTK3 widget.
+/// Paints strictly *after* the widget and its children with zero extra `GtkOverlay`/`GdkWindow`
+/// (guaranteeing 100% click/hover/scroll pass-through) and frees the closure on widget destroy.
+pub fn connect_draw_after<W, F>(widget: &W, f: F)
+where
+    W: IsA<gtk::Widget>,
+    F: Fn(&gtk::Widget, &cairo::Context) + 'static,
+{
+    use glib::translate::from_glib_borrow;
+
+    unsafe extern "C" fn draw_trampoline<F: Fn(&gtk::Widget, &cairo::Context) + 'static>(
+        widget_ptr: *mut gtk::ffi::GtkWidget,
+        cr_ptr: *mut cairo::ffi::cairo_t,
+        data: glib::ffi::gpointer,
+    ) -> glib::ffi::gboolean {
+        let f = &*(data as *const F);
+        let widget = from_glib_borrow::<_, gtk::Widget>(widget_ptr);
+        let cr = from_glib_borrow::<_, cairo::Context>(cr_ptr);
+        f(&widget, &cr);
+        glib::ffi::GFALSE
+    }
+
+    unsafe extern "C" fn destroy_trampoline<F>(
+        data: glib::ffi::gpointer,
+        _closure: *mut glib::gobject_ffi::GClosure,
+    ) {
+        let _ = Box::from_raw(data as *mut F);
+    }
+
+    let boxed: *mut F = Box::into_raw(Box::new(f));
+    unsafe {
+        let cb: unsafe extern "C" fn() = std::mem::transmute(draw_trampoline::<F> as *const ());
+        glib::gobject_ffi::g_signal_connect_data(
+            widget.as_ptr() as *mut glib::gobject_ffi::GObject,
+            b"draw\0".as_ptr() as *const libc::c_char,
+            Some(cb),
+            boxed as glib::ffi::gpointer,
+            Some(destroy_trampoline::<F>),
+            glib::gobject_ffi::G_CONNECT_AFTER,
+        );
+    }
+}
+
 /// Smooth animated ClipFloat Graphite toggle switch (38x20px, 130ms OutCubic).
+/// Uses `GtkDrawingArea` directly (owns its own `GdkWindow`) for reliable clicks & scoped cursor.
 #[derive(Clone)]
 pub struct ToggleSwitch {
-    pub widget: gtk::EventBox,
-    area: gtk::DrawingArea,
+    pub widget: gtk::DrawingArea,
     checked: Rc<Cell<bool>>,
     offset: Rc<Cell<f64>>,
     anim_gen: Rc<Cell<u64>>,
@@ -822,15 +866,15 @@ pub struct ToggleSwitch {
 
 impl ToggleSwitch {
     pub fn new(initial: bool) -> Self {
-        let ebox = gtk::EventBox::new();
-        ebox.set_visible_window(false);
-        ebox.set_size_request(38, 20);
-        ebox.set_halign(gtk::Align::End);
-        ebox.set_valign(gtk::Align::Center);
-
         let area = gtk::DrawingArea::new();
         area.set_size_request(38, 20);
-        ebox.add(&area);
+        area.set_halign(gtk::Align::End);
+        area.set_valign(gtk::Align::Center);
+        area.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::BUTTON_RELEASE_MASK
+                | gdk::EventMask::LEAVE_NOTIFY_MASK,
+        );
 
         let checked = Rc::new(Cell::new(initial));
         let offset = Rc::new(Cell::new(if initial { 1.0 } else { 0.0 }));
@@ -874,6 +918,7 @@ impl ToggleSwitch {
             let knob_x = x_start + (x_end - x_start) * off;
             let radius = knob_d / 2.0;
 
+            cr.new_sub_path();
             cr.arc(knob_x + radius, margin + radius, radius, 0.0, std::f64::consts::TAU);
             if is_on {
                 cr.set_source_rgba(17.0 / 255.0, 23.0 / 255.0, 32.0 / 255.0, 1.0);
@@ -885,28 +930,53 @@ impl ToggleSwitch {
         });
 
         let ts = Self {
-            widget: ebox.clone(),
-            area: area.clone(),
+            widget: area.clone(),
             checked,
             offset,
             anim_gen,
             on_toggle,
         };
 
-        let ts_click = ts.clone();
-        ebox.connect_button_release_event(move |_, ev| {
-            if ev.button() == 1 {
-                let next = !ts_click.is_checked();
-                ts_click.set_checked(next, true);
-                if let Some(ref cb) = *ts_click.on_toggle.borrow() {
-                    cb(next);
+        let pressed = Rc::new(Cell::new(false));
+        {
+            let pr = Rc::clone(&pressed);
+            area.connect_button_press_event(move |_, ev| {
+                if ev.button() == 1 {
+                    pr.set(true);
+                    return glib::Propagation::Stop;
                 }
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let pr = Rc::clone(&pressed);
+            let ts_click = ts.clone();
+            area.connect_button_release_event(move |w, ev| {
+                if ev.button() == 1 && pr.replace(false) {
+                    let (x, y) = ev.position();
+                    let aw = w.allocated_width() as f64;
+                    let ah = w.allocated_height() as f64;
+                    if x >= 0.0 && y >= 0.0 && x <= aw && y <= ah {
+                        let next = !ts_click.is_checked();
+                        ts_click.set_checked(next, true);
+                        if let Some(ref cb) = *ts_click.on_toggle.borrow() {
+                            cb(next);
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let pr = Rc::clone(&pressed);
+            area.connect_leave_notify_event(move |_, _| {
+                pr.set(false);
+                glib::Propagation::Proceed
+            });
+        }
 
-        ebox.connect_realize(|w| {
+        area.connect_realize(|w| {
             if let Some(win) = w.window() {
                 let disp = win.display();
                 win.set_cursor(gdk::Cursor::from_name(&disp, "pointer").as_ref());
@@ -924,6 +994,14 @@ impl ToggleSwitch {
         *self.on_toggle.borrow_mut() = Some(Box::new(f));
     }
 
+    pub fn toggle(&self) {
+        let next = !self.is_checked();
+        self.set_checked(next, true);
+        if let Some(ref cb) = *self.on_toggle.borrow() {
+            cb(next);
+        }
+    }
+
     pub fn set_checked(&self, val: bool, animate: bool) {
         if val == self.checked.get() {
             return;
@@ -935,7 +1013,7 @@ impl ToggleSwitch {
 
         if !animate {
             self.offset.set(target);
-            self.area.queue_draw();
+            self.widget.queue_draw();
             return;
         }
 
@@ -944,14 +1022,13 @@ impl ToggleSwitch {
         let dur_ms = 130.0;
         let off_ref = Rc::clone(&self.offset);
         let gen_ref = Rc::clone(&self.anim_gen);
-        let area_ref = self.area.clone();
+        let area_ref = self.widget.clone();
 
         glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
             if gen_ref.get() != gen {
                 return glib::ControlFlow::Break;
             }
             let t = (start_time.elapsed().as_secs_f64() * 1000.0 / dur_ms).clamp(0.0, 1.0);
-            // OutCubic easing
             let eased = 1.0 - (1.0 - t).powi(3);
             off_ref.set(start_val + (target - start_val) * eased);
             area_ref.queue_draw();
