@@ -9,7 +9,7 @@ use std::io::{Cursor, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tar::Archive;
 
 use crate::config::{get_data_dir, home_dir};
@@ -54,7 +54,15 @@ pub fn get_app_dir() -> PathBuf {
 }
 
 pub fn get_version_file() -> PathBuf {
-    get_app_dir().join(".version.json")
+    let primary = get_data_dir().join(".version.json");
+    if primary.is_file() {
+        return primary;
+    }
+    let legacy = get_app_dir().join(".version.json");
+    if legacy.is_file() {
+        return legacy;
+    }
+    primary
 }
 
 pub fn read_local_version_info() -> (String, String) {
@@ -72,8 +80,8 @@ pub fn read_local_version_info() -> (String, String) {
     (VERSION.to_string(), String::new())
 }
 
-pub fn write_local_version_info(version: &str, commit: &str, target_app_dir: Option<&Path>) {
-    let dir = target_app_dir.map(PathBuf::from).unwrap_or_else(get_app_dir);
+pub fn write_local_version_info(version: &str, commit: &str, target_dir: Option<&Path>) {
+    let dir = target_dir.map(PathBuf::from).unwrap_or_else(get_data_dir);
     let _ = fs::create_dir_all(&dir);
     let vfile = dir.join(".version.json");
     let now = SystemTime::now()
