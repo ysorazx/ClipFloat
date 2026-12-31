@@ -1,0 +1,250 @@
+//! Visual verification gallery renderer for ClipFloat Rust v4.0.0.
+//! Runs inside a real GTK main loop so GDK FrameClock completes every layout pass cleanly.
+
+use gtk::prelude::*;
+use image::{ImageBuffer, Rgba};
+use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use clipfloat::config::ClipFloatConfig;
+use clipfloat::media_loader::MediaLoader;
+use clipfloat::storage::ClipboardStore;
+use clipfloat::styles::install_app_css;
+use clipfloat::ui_popup::{
+    ClipFloatPopup, PopupCallbacks, SHADOW_MARGIN, TAB_CLIPBOARD, TAB_EMOJI, TAB_GIF, TAB_KAOMOJI,
+    TAB_SYMBOLS,
+};
+use clipfloat::x11_bridge::X11Bridge;
+
+fn capture_window(win: &gtk::Window, out_path: &PathBuf) {
+    let w = win.allocated_width().max(400);
+    let h = win.allocated_height().max(500);
+    let mut alloc = win.allocation();
+    if alloc.width() <= 1 || alloc.height() <= 1 {
+        alloc = gtk::Allocation::new(0, 0, w, h);
+    }
+    win.size_allocate(&alloc);
+
+    let surf = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+    let cr = cairo::Context::new(&surf).unwrap();
+    cr.push_group();
+    win.draw(&cr);
+    let group = cr.pop_group().unwrap();
+
+    cr.set_source_rgba(14.0 / 255.0, 15.0 / 255.0, 17.0 / 255.0, 1.0);
+    let _ = cr.paint();
+    let _ = cr.set_source(&group);
+    let _ = cr.paint();
+    drop(cr);
+
+    let mut f = fs::File::create(out_path).unwrap();
+    surf.write_to_png(&mut f).unwrap();
+    println!("Saved {} ({w}x{h})", out_path.display());
+}
+
+fn main() {
+    gtk::init().expect("gtk::init failed");
+    install_app_css();
+
+    let out_dir = PathBuf::from("/tmp/cf_rs_gallery");
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let tmp_db = out_dir.join("demo.db");
+    let tmp_blobs = out_dir.join("blobs");
+    let store = ClipboardStore::open(Some(tmp_db), Some(tmp_blobs)).unwrap();
+    let mut cfg = ClipFloatConfig::default();
+    cfg.window_width = 412;
+    cfg.window_height = 550;
+
+    // Seed showcase items matching the golden Graphite reference!
+    let ssh = store
+        .add_text(
+            "ssh -i ~/.ssh/id_ed25519 user@cluster.42.fr",
+            &cfg,
+            "terminator",
+            "text/plain",
+            None,
+        )
+        .unwrap();
+    store.try_toggle_pin(ssh.id, 15);
+    store.set_label(ssh.id, "ssh-42");
+
+    std::thread::sleep(Duration::from_millis(5));
+    let mut img_buf: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::new(480, 260);
+    for (x, y, px) in img_buf.enumerate_pixels_mut() {
+        let bg = (28 + (x * 40 / 480)) as u8;
+        let curve_y = 130.0 + (x as f64 / 28.0).sin() * 48.0 - (x as f64 / 9.0);
+        if ((y as f64) - curve_y).abs() < 3.0 {
+            *px = Rgba([106, 204, 251, 255]);
+        } else if (y as f64) > curve_y {
+            *px = Rgba([bg, bg + 14, bg + 28, 255]);
+        } else {
+            *px = Rgba([bg, bg + 2, bg + 5, 255]);
+        }
+    }
+    let mut png_bytes = Vec::new();
+    {
+        let mut cur = std::io::Cursor::new(&mut png_bytes);
+        image::DynamicImage::ImageRgba8(img_buf)
+            .write_to(&mut cur, image::ImageOutputFormat::Png)
+            .unwrap();
+    }
+    let img_item = store.add_image(&png_bytes, 480, 260, &cfg, "zen").unwrap();
+
+    std::thread::sleep(Duration::from_millis(5));
+    store.add_text("#60CDFF", &cfg, "code", "text/plain", None);
+    std::thread::sleep(Duration::from_millis(5));
+    store.add_text(
+        "https://github.com/ysorazx/ClipFloat",
+        &cfg,
+        "zen",
+        "text/plain",
+        None,
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    store.add_text(
+        "git@github.com:Praxis1337/Sauron.git",
+        &cfg,
+        "zen",
+        "text/plain",
+        None,
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    let code_item = store
+        .add_text(
+            "def fib(n):\n    return n if n < 2 else fib(n-1) + fib(n-2)",
+            &cfg,
+            "code",
+            "text/plain",
+            None,
+        )
+        .unwrap();
+
+    let cfg_rc = Rc::new(RefCell::new(cfg));
+    let x11_rc = Rc::new(RefCell::new(X11Bridge::new()));
+    let media = MediaLoader::new(50.0);
+
+    let noop_cbs = PopupCallbacks {
+        on_paste_item: Rc::new(|_| {}),
+        on_copy_item: Rc::new(|_| {}),
+        on_paste_text: Rc::new(|_, _| {}),
+        on_copy_text: Rc::new(|_, _| {}),
+        on_paste_expression: Rc::new(|_| {}),
+        on_paste_gif_image: Rc::new(|_| {}),
+        on_pause_toggled: Rc::new(|_| {}),
+        on_hotkey_apply: Rc::new(|_| {}),
+        on_dump_hotkey_apply: Rc::new(|_| {}),
+        on_history_cleared: Rc::new(|| {}),
+        on_restart_requested: Rc::new(|| {}),
+        on_queue_items: Rc::new(|_| {}),
+        on_queue_clear: Rc::new(|| {}),
+        on_queue_paste_next: Rc::new(|| {}),
+        on_privacy_settings_changed: Rc::new(|| {}),
+        on_auto_update_enabled: Rc::new(|| {}),
+    };
+
+    let popup = ClipFloatPopup::new(store.clone(), cfg_rc, x11_rc, media.clone(), noop_cbs);
+    popup.window.resize(412 + SHADOW_MARGIN * 2, 550 + SHADOW_MARGIN * 2);
+    popup.window.move_(60, 60);
+    popup.window.show();
+    popup.window.set_opacity(1.0);
+
+    let steps: Vec<(&'static str, Box<dyn Fn(&ClipFloatPopup)>)> = vec![
+        (
+            "01_clipboard.png",
+            Box::new(|p| {
+                p.set_queue_state(3, 3);
+                p.switch_master_tab(TAB_CLIPBOARD);
+            }),
+        ),
+        (
+            "02_emoji.png",
+            Box::new(|p| {
+                p.set_queue_state(0, 0);
+                p.switch_master_tab(TAB_EMOJI);
+            }),
+        ),
+        (
+            "03_gif.png",
+            Box::new(|p| {
+                p.switch_master_tab(TAB_GIF);
+            }),
+        ),
+        (
+            "04_kaomoji.png",
+            Box::new(|p| {
+                p.switch_master_tab(TAB_KAOMOJI);
+            }),
+        ),
+        (
+            "05_symbols.png",
+            Box::new(|p| {
+                p.switch_master_tab(TAB_SYMBOLS);
+            }),
+        ),
+        (
+            "06_dump.png",
+            Box::new(|p| {
+                p.open_dump_drawer(None);
+            }),
+        ),
+        (
+            "07_settings.png",
+            Box::new(|p| {
+                p.open_settings_drawer();
+            }),
+        ),
+        (
+            "08_edit.png",
+            Box::new(move |p| {
+                p.open_edit_for_preview(code_item.id);
+            }),
+        ),
+        (
+            "09_image_preview.png",
+            Box::new(move |p| {
+                p.open_image_preview_for_preview(img_item.id);
+            }),
+        ),
+        (
+            "10_privacy_curtain.png",
+            Box::new(|p| {
+                p.show_main_page();
+                p.switch_master_tab(TAB_CLIPBOARD);
+                p.show_privacy_curtain_for_preview();
+            }),
+        ),
+    ];
+
+    let step_idx = Rc::new(RefCell::new(0usize));
+    let phase_capture = Rc::new(RefCell::new(false));
+    let steps = Rc::new(steps);
+    let p_loop = popup.clone();
+    let media_done = media.clone();
+
+    glib::timeout_add_local(Duration::from_millis(240), move || {
+        let idx = *step_idx.borrow();
+        if idx >= steps.len() {
+            media_done.shutdown();
+            println!("Gallery complete!");
+            gtk::main_quit();
+            return glib::ControlFlow::Break;
+        }
+        let mut cap = phase_capture.borrow_mut();
+        if !*cap {
+            (steps[idx].1)(&p_loop);
+            *cap = true;
+        } else {
+            capture_window(&p_loop.window, &out_dir.join(steps[idx].0));
+            *cap = false;
+            *step_idx.borrow_mut() = idx + 1;
+        }
+        glib::ControlFlow::Continue
+    });
+
+    gtk::main();
+}

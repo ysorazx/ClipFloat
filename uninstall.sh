@@ -6,26 +6,25 @@ set -euo pipefail
 BIN_DIR="${HOME}/.local/bin"
 AUTOSTART_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/autostart/clipfloat.desktop"
 DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/clipfloat"
-APP_DIR="${DATA_DIR}/app"
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ -x "${BIN_DIR}/clipfloat" ]; then
     "${BIN_DIR}/clipfloat" --stop >/dev/null 2>&1 || true
 fi
 
-# Remove GNOME custom shortcuts if gsettings is available
-SRC_CAND="${APP_DIR}"
-[ -d "${SRC_CAND}/clipfloat" ] || SRC_CAND="${PROJECT_DIR}/src"
-if [ -d "${SRC_CAND}/clipfloat" ] && command -v python3 >/dev/null 2>&1; then
-    PYTHONPATH="${SRC_CAND}" python3 -c '
-from clipfloat.hotkey_manager import unregister_gnome_hotkey
-unregister_gnome_hotkey()
-' >/dev/null 2>&1 || true
+# Remove GNOME custom shortcuts cleanly if gsettings is available
+if command -v gsettings >/dev/null 2>&1; then
+    CUR="$(gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings 2>/dev/null || true)"
+    if [[ "${CUR}" == *"/clipfloat"* ]]; then
+        FILTERED="$(echo "${CUR}" \
+            | sed -E "s|'/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/clipfloat/'(, )?||g; s|'/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/clipfloat-dump/'(, )?||g; s|, *\]|]|g")"
+        [ "${FILTERED}" = "[]" ] && FILTERED="@as []"
+        gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "${FILTERED}" >/dev/null 2>&1 || true
+    fi
 fi
 
-rm -rf "${APP_DIR}" "${DATA_DIR}/venv"
+rm -rf "${DATA_DIR}/app" "${DATA_DIR}/venv"
 rm -f "${BIN_DIR}/clipfloat" "${BIN_DIR}/clipfloat-trigger" "${AUTOSTART_FILE}"
-echo "Removed ClipFloat binaries, app files, hotkeys, and autostart entry."
+echo "Removed ClipFloat binaries, hotkeys, and autostart entry."
 
 if [ "${1:-}" = "--purge" ]; then
     rm -rf "${DATA_DIR}"

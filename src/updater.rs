@@ -1,0 +1,486 @@
+//! Zero-SSH GitHub HTTPS self-updater for ClipFloat (supports prebuilt release binary + source cargo build).
+
+use flate2::read::GzDecoder;
+use once_cell::sync::Lazy;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{Cursor, Read};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tar::Archive;
+
+use crate::config::{get_data_dir, home_dir};
+use crate::x11_bridge::which;
+use crate::{REPO, VERSION};
+
+const MAX_DOWNLOAD_BYTES: usize = 40 * 1024 * 1024;
+const MAX_TAR_FILES: usize = 600;
+const MAX_TAR_UNCOMPRESSED_BYTES: u64 = 60 * 1024 * 1024;
+
+static SHA40_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"([0-9a-fA-F]{40})").unwrap());
+static ATOM_ENTRY_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)<entry\b[^>]*>(.*?)</entry>").unwrap());
+static ATOM_TAG_ID_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)<id[^>]*>(.*?)</id>").unwrap());
+static ATOM_TAG_TITLE_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?s)<title[^>]*>(.*?)</title>").unwrap());
+static ATOM_TAG_UPDATED_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?s)<updated[^>]*>(.*?)</updated>").unwrap());
+static ATOM_LINK_HREF_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"<link[^>]*href="([^"]*commit/[0-9a-fA-F]{40})""#).unwrap());
+
+#[derive(Debug, Clone)]
+pub struct UpdateCheckResult {
+    pub ok: bool,
+    pub update_available: bool,
+    pub local_version: String,
+    pub local_commit: String,
+    pub remote_commit: String,
+    pub remote_message: String,
+    pub remote_date: String,
+    pub error: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct VersionMeta {
+    version: String,
+    commit: String,
+    updated_at: f64,
+}
+
+pub fn get_app_dir() -> PathBuf {
+    get_data_dir().join("app")
+}
+
+pub fn get_version_file() -> PathBuf {
+    get_app_dir().join(".version.json")
+}
+
+pub fn read_local_version_info() -> (String, String) {
+    let vfile = get_version_file();
+    if let Ok(raw) = fs::read_to_string(&vfile) {
+        if let Ok(meta) = serde_json::from_str::<VersionMeta>(&raw) {
+            let v = if meta.version.is_empty() {
+                VERSION.to_string()
+            } else {
+                meta.version
+            };
+            return (v, meta.commit);
+        }
+    }
+    (VERSION.to_string(), String::new())
+}
+
+pub fn write_local_version_info(version: &str, commit: &str, target_app_dir: Option<&Path>) {
+    let dir = target_app_dir.map(PathBuf::from).unwrap_or_else(get_app_dir);
+    let _ = fs::create_dir_all(&dir);
+    let vfile = dir.join(".version.json");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let meta = VersionMeta {
+        version: version.to_string(),
+        commit: commit.to_string(),
+        updated_at: now,
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&meta) {
+        let tmp = dir.join(format!(".version.{}.tmp", std::process::id()));
+        if fs::write(&tmp, json).is_ok() {
+            let _ = fs::rename(&tmp, &vfile);
+        }
+    }
+}
+
+pub fn last_update_applied_age_seconds() -> f64 {
+    let vfile = get_version_file();
+    let Ok(raw) = fs::read_to_string(&vfile) else {
+        return f64::INFINITY;
+    };
+    let Ok(meta) = serde_json::from_str::<VersionMeta>(&raw) else {
+        return f64::INFINITY;
+    };
+    if meta.updated_at <= 0.0 {
+        return f64::INFINITY;
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    (now - meta.updated_at).max(0.0)
+}
+
+fn https_get(url: &str, timeout_secs: u64, accept: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build();
+    let resp = agent
+        .get(url)
+        .set("User-Agent", &format!("ClipFloat/{VERSION} (Linux Rust Updater)"))
+        .set("Accept", accept)
+        .call()
+        .map_err(|e| e.to_string())?;
+    if resp.status() != 200 {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    if let Some(cl) = resp.header("Content-Length").and_then(|s| s.parse::<usize>().ok()) {
+        if cl > max_bytes {
+            return Err("Download exceeds size limit".to_string());
+        }
+    }
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() > max_bytes {
+        return Err("Download exceeds size limit".to_string());
+    }
+    Ok(buf)
+}
+
+pub fn parse_commits_atom(atom_bytes: &[u8]) -> (String, String, String) {
+    let text = String::from_utf8_lossy(atom_bytes);
+    let Some(entry_caps) = ATOM_ENTRY_RE.captures(&text) else {
+        return (String::new(), String::new(), String::new());
+    };
+    let entry = &entry_caps[1];
+    let mut sha = ATOM_TAG_ID_RE
+        .captures(entry)
+        .and_then(|c| c.get(1))
+        .and_then(|m| SHA40_RE.captures(m.as_str()).map(|s| s[1].to_string()))
+        .unwrap_or_default();
+    if sha.is_empty() {
+        sha = ATOM_LINK_HREF_RE
+            .captures(entry)
+            .and_then(|c| c.get(1))
+            .and_then(|m| SHA40_RE.captures(m.as_str()).map(|s| s[1].to_string()))
+            .unwrap_or_default();
+    }
+    let raw_title = ATOM_TAG_TITLE_RE
+        .captures(entry)
+        .map(|c| c[1].trim().to_string())
+        .unwrap_or_else(|| "Latest release".to_string());
+    let first_line: String = raw_title
+        .lines()
+        .next()
+        .unwrap_or("Latest release")
+        .trim()
+        .replace("&amp;", "&")
+        .chars()
+        .take(72)
+        .collect();
+    let updated: String = ATOM_TAG_UPDATED_RE
+        .captures(entry)
+        .map(|c| c[1].trim().chars().take(10).collect())
+        .unwrap_or_default();
+    (sha, first_line, updated)
+}
+
+pub fn check_for_updates(timeout_secs: u64) -> UpdateCheckResult {
+    let (local_ver, local_sha) = read_local_version_info();
+    let mut remote_sha = String::new();
+    let mut first_line = "Latest release".to_string();
+    let mut date_str = String::new();
+    let mut last_err = String::new();
+
+    let api_url = format!("https://api.github.com/repos/{REPO}/commits/main");
+    match https_get(&api_url, timeout_secs, "application/vnd.github+json", 2 * 1024 * 1024) {
+        Ok(raw) => {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                remote_sha = v["sha"].as_str().unwrap_or("").to_string();
+                let raw_msg = v["commit"]["message"].as_str().unwrap_or("").trim();
+                first_line = raw_msg
+                    .lines()
+                    .next()
+                    .unwrap_or("Latest release")
+                    .chars()
+                    .take(72)
+                    .collect();
+                date_str = v["commit"]["committer"]["date"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(10)
+                    .collect();
+            }
+        }
+        Err(e) => last_err = e,
+    }
+
+    if remote_sha.is_empty() {
+        let atom_url = format!("https://github.com/{REPO}/commits/main.atom");
+        match https_get(
+            &atom_url,
+            timeout_secs,
+            "application/atom+xml,application/xml;q=0.9,*/*;q=0.8",
+            2 * 1024 * 1024,
+        ) {
+            Ok(raw) => {
+                let (s, m, d) = parse_commits_atom(&raw);
+                remote_sha = s;
+                if !m.is_empty() {
+                    first_line = m;
+                }
+                date_str = d;
+            }
+            Err(e) => {
+                if last_err.is_empty() {
+                    last_err = e;
+                }
+            }
+        }
+    }
+
+    if remote_sha.is_empty() {
+        return UpdateCheckResult {
+            ok: false,
+            update_available: false,
+            local_version: local_ver,
+            local_commit: local_sha,
+            remote_commit: String::new(),
+            remote_message: String::new(),
+            remote_date: String::new(),
+            error: if last_err.is_empty() {
+                "Invalid response from GitHub".to_string()
+            } else {
+                last_err
+            },
+        };
+    }
+
+    let up_to_date = !local_sha.is_empty()
+        && (remote_sha.starts_with(&local_sha) || local_sha.starts_with(&remote_sha));
+    UpdateCheckResult {
+        ok: true,
+        update_available: !up_to_date,
+        local_version: local_ver,
+        local_commit: local_sha,
+        remote_commit: remote_sha,
+        remote_message: first_line,
+        remote_date: date_str,
+        error: String::new(),
+    }
+}
+
+pub fn safe_extract_tarball(
+    tar_bytes: &[u8],
+    dest_dir: &Path,
+    max_files: usize,
+    max_total_bytes: u64,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let dest_resolved = fs::canonicalize(dest_dir).map_err(|e| e.to_string())?;
+
+    let gz = GzDecoder::new(Cursor::new(tar_bytes));
+    let mut archive = Archive::new(gz);
+    let entries = archive.entries().map_err(|e| e.to_string())?;
+
+    let mut file_count = 0usize;
+    let mut total_size = 0u64;
+
+    for entry_res in entries {
+        file_count += 1;
+        if file_count > max_files {
+            return Err(format!("Archive contains too many entries (>{max_files})"));
+        }
+        let mut entry = entry_res.map_err(|e| e.to_string())?;
+        let etype = entry.header().entry_type();
+        if etype.is_symlink() || etype.is_hard_link() || etype.is_character_special() || etype.is_block_special() || etype.is_fifo() {
+            continue;
+        }
+        let rel_path = entry.path().map_err(|e| e.to_string())?.into_owned();
+        // Reject absolute paths or any '..' traversal component
+        for comp in rel_path.components() {
+            if matches!(comp, Component::RootDir | Component::Prefix(_) | Component::ParentDir) {
+                return Err(format!(
+                    "Unsafe archive entry rejected: {}",
+                    rel_path.display()
+                ));
+            }
+        }
+        let sz = entry.header().size().map_err(|e| e.to_string())?;
+        total_size = total_size.saturating_add(sz);
+        if total_size > max_total_bytes {
+            return Err("Archive exceeds safe uncompressed size limit".to_string());
+        }
+
+        let target = dest_resolved.join(&rel_path);
+        if etype.is_dir() {
+            fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        } else if etype.is_file() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut out_bytes = Vec::with_capacity(sz.min(4 * 1024 * 1024) as usize);
+            entry
+                .read_to_end(&mut out_bytes)
+                .map_err(|e| e.to_string())?;
+            fs::write(&target, &out_bytes).map_err(|e| e.to_string())?;
+        }
+    }
+
+    let subdirs: Vec<PathBuf> = fs::read_dir(&dest_resolved)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    if subdirs.len() != 1 {
+        return Err("Unexpected archive structure".to_string());
+    }
+    Ok(subdirs.into_iter().next().unwrap())
+}
+
+fn extract_cargo_version(cargo_toml: &Path) -> String {
+    if let Ok(txt) = fs::read_to_string(cargo_toml) {
+        for line in txt.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("version") {
+                if let Some((_, val)) = rest.split_once('=') {
+                    let clean = val.trim().trim_matches('"').trim_matches('\'');
+                    if !clean.is_empty() {
+                        return clean.to_string();
+                    }
+                }
+            }
+        }
+    }
+    VERSION.to_string()
+}
+
+pub fn apply_https_update(
+    remote_commit: &str,
+    tarball_bytes: Option<&[u8]>,
+    target_app_dir: Option<&Path>,
+    target_bin_dir: Option<&Path>,
+) -> (bool, String) {
+    let app_dir = target_app_dir.map(PathBuf::from).unwrap_or_else(get_app_dir);
+    let bin_dir = target_bin_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/bin"));
+
+    let mut commit_sha = remote_commit.to_string();
+    if commit_sha.is_empty() && tarball_bytes.is_none() {
+        let chk = check_for_updates(10);
+        if chk.ok {
+            commit_sha = chk.remote_commit;
+        }
+    }
+
+    let raw_tar = match tarball_bytes {
+        Some(b) => b.to_vec(),
+        None => {
+            let url = format!("https://github.com/{REPO}/archive/refs/heads/main.tar.gz");
+            match https_get(&url, 30, "*/*", MAX_DOWNLOAD_BYTES) {
+                Ok(b) => b,
+                Err(e) => return (false, format!("Download failed: {e}")),
+            }
+        }
+    };
+
+    let tmp_root = PathBuf::from(format!("/tmp/clipfloat-upd-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let repo_dir = match safe_extract_tarball(
+        &raw_tar,
+        &tmp_root,
+        MAX_TAR_FILES,
+        MAX_TAR_UNCOMPRESSED_BYTES,
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp_root);
+            return (false, format!("Extract failed: {e}"));
+        }
+    };
+
+    let cargo_toml = repo_dir.join("Cargo.toml");
+    if !cargo_toml.is_file() {
+        let _ = fs::remove_dir_all(&tmp_root);
+        return (false, "Downloaded archive is missing Cargo.toml".to_string());
+    }
+    let new_ver = extract_cargo_version(&cargo_toml);
+
+    // Check if archive ships prebuilt binaries (`bin/clipfloat`) OR compile via cargo
+    let prebuilt_main = repo_dir.join("bin/clipfloat");
+    let prebuilt_trig = repo_dir.join("bin/clipfloat-trigger");
+    let (built_main, built_trig) = if prebuilt_main.is_file() {
+        (prebuilt_main, prebuilt_trig)
+    } else {
+        let Some(cargo_bin) = which("cargo") else {
+            let _ = fs::remove_dir_all(&tmp_root);
+            return (false, "cargo not found in PATH to build update".to_string());
+        };
+        let target_dir = PathBuf::from(format!("/tmp/clipfloat-upd-target-{}", std::process::id()));
+        let status = Command::new(cargo_bin)
+            .args(["build", "--release"])
+            .current_dir(&repo_dir)
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .output();
+        match status {
+            Ok(out) if out.status.success() => (
+                target_dir.join("release/clipfloat"),
+                target_dir.join("release/clipfloat-trigger"),
+            ),
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let _ = fs::remove_dir_all(&tmp_root);
+                let _ = fs::remove_dir_all(&target_dir);
+                return (
+                    false,
+                    format!(
+                        "Cargo build failed: {}",
+                        err.lines().last().unwrap_or("build error")
+                    ),
+                );
+            }
+            Err(e) => {
+                let _ = fs::remove_dir_all(&tmp_root);
+                let _ = fs::remove_dir_all(&target_dir);
+                return (false, format!("Failed to invoke cargo: {e}"));
+            }
+        }
+    };
+
+    if !built_main.is_file() {
+        let _ = fs::remove_dir_all(&tmp_root);
+        return (false, "Built clipfloat binary missing".to_string());
+    }
+
+    if let Err(e) = fs::create_dir_all(&bin_dir) {
+        let _ = fs::remove_dir_all(&tmp_root);
+        return (false, format!("Cannot create bin dir: {e}"));
+    }
+
+    let install_atomic = |src: &Path, dst_name: &str| -> Result<(), String> {
+        let dst = bin_dir.join(dst_name);
+        let staging = bin_dir.join(format!(".{dst_name}.{}.new", std::process::id()));
+        fs::copy(src, &staging).map_err(|e| e.to_string())?;
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        fs::rename(&staging, &dst).map_err(|e| e.to_string())?;
+        Ok(())
+    };
+
+    if let Err(e) = install_atomic(&built_main, "clipfloat") {
+        let _ = fs::remove_dir_all(&tmp_root);
+        return (false, format!("Install swap failed: {e}"));
+    }
+    if built_trig.is_file() {
+        let _ = install_atomic(&built_trig, "clipfloat-trigger");
+    }
+
+    write_local_version_info(&new_ver, &commit_sha, Some(&app_dir));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let _ = fs::remove_dir_all(format!("/tmp/clipfloat-upd-target-{}", std::process::id()));
+
+    let short = if commit_sha.len() >= 7 {
+        &commit_sha[..7]
+    } else if !commit_sha.is_empty() {
+        &commit_sha
+    } else {
+        "latest"
+    };
+    (true, format!("Updated to v{new_ver} ({short})"))
+}
