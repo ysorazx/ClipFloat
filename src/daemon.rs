@@ -675,6 +675,7 @@ struct DaemonState {
     prev_win: u64,
     prev_class: String,
     last_activity_at: Instant,
+    prev_auto_clear_idle_enabled: bool,
     paste_seq: u64,
     clip_timer_gen: u64,
     empty_restore_gen: u64,
@@ -831,6 +832,16 @@ impl ClipFloatDaemon {
                 on_privacy_settings_changed: Rc::new(move || {
                     if let Some(d) = d_pr.borrow().as_ref() {
                         d.sync_lock_watcher();
+                        let enabled = d.config.borrow().auto_clear_unpinned_enabled;
+                        let became_enabled = {
+                            let mut st = d.state.borrow_mut();
+                            let prev = st.prev_auto_clear_idle_enabled;
+                            st.prev_auto_clear_idle_enabled = enabled;
+                            enabled && !prev
+                        };
+                        if became_enabled {
+                            d.touch_activity();
+                        }
                     }
                 }),
                 on_auto_update_enabled: Rc::new(move || {
@@ -854,6 +865,7 @@ impl ClipFloatDaemon {
         let (ipc_tx, ipc_rx) = mpsc::channel::<IpcRequest>();
         let ipc_thread = start_ipc_server(get_socket_path(), ipc_tx, Arc::clone(&ipc_stop));
 
+        let init_auto_clear = config.borrow().auto_clear_unpinned_enabled;
         let state = Rc::new(RefCell::new(DaemonState {
             paused: false,
             syncing_tray_pause: false,
@@ -867,6 +879,7 @@ impl ClipFloatDaemon {
             prev_win: 0,
             prev_class: String::new(),
             last_activity_at: now,
+            prev_auto_clear_idle_enabled: init_auto_clear,
             paste_seq: 0,
             clip_timer_gen: 0,
             empty_restore_gen: 0,
@@ -1827,6 +1840,8 @@ impl ClipFloatDaemon {
             )
         };
         if !auto_paste {
+            self.toast
+                .show_message("Copied — press Ctrl+V", &self.x11.borrow(), 1100);
             return;
         }
         if !self.x11.borrow().can_auto_paste() {

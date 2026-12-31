@@ -94,6 +94,17 @@ fn main() {
             .unwrap();
     }
     let img_item = store.add_image(&png_bytes, 480, 260, &cfg, "zen").unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let img_buf2: ImageBuffer<Rgba<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(320, 180, Rgba([58, 92, 128, 255]));
+    let mut png_bytes2 = Vec::new();
+    {
+        let mut cur = std::io::Cursor::new(&mut png_bytes2);
+        image::DynamicImage::ImageRgba8(img_buf2)
+            .write_to(&mut cur, image::ImageOutputFormat::Png)
+            .unwrap();
+    }
+    let _img_item2 = store.add_image(&png_bytes2, 320, 180, &cfg, "eog").unwrap();
 
     std::thread::sleep(Duration::from_millis(5));
     store.add_text("#60CDFF", &cfg, "code", "text/plain", None);
@@ -211,10 +222,24 @@ fn main() {
             }),
         ),
         (
-            "10_privacy_curtain.png",
+            "10_image_lightbox.png",
+            Box::new(move |p| {
+                p.open_image_preview_for_preview(img_item.id);
+                let _ = p.open_image_lightbox_for_preview(img_item.id, Some((0, 0, 1280, 720)));
+            }),
+        ),
+        (
+            "11_images_filter.png",
             Box::new(|p| {
                 p.show_main_page();
                 p.switch_master_tab(TAB_CLIPBOARD);
+                p.click_filter_pill("images");
+            }),
+        ),
+        (
+            "12_privacy_curtain.png",
+            Box::new(|p| {
+                p.click_filter_pill("all");
                 p.show_privacy_curtain_for_preview();
             }),
         ),
@@ -229,6 +254,7 @@ fn main() {
     glib::timeout_add_local(Duration::from_millis(240), move || {
         let idx = *step_idx.borrow();
         if idx >= steps.len() {
+            p_loop.close_image_lightbox();
             media_done.shutdown();
             println!("Gallery complete!");
             gtk::main_quit();
@@ -239,7 +265,13 @@ fn main() {
             (steps[idx].1)(&p_loop);
             *cap = true;
         } else {
-            capture_window(&p_loop.window, &out_dir.join(steps[idx].0));
+            if steps[idx].0 == "10_image_lightbox.png" {
+                let lb_win = p_loop.image_lightbox_window();
+                capture_window(&lb_win, &out_dir.join(steps[idx].0));
+                p_loop.close_image_lightbox();
+            } else {
+                capture_window(&p_loop.window, &out_dir.join(steps[idx].0));
+            }
             *cap = false;
             *step_idx.borrow_mut() = idx + 1;
         }

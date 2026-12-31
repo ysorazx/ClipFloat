@@ -394,7 +394,6 @@ pub struct ClipboardCard {
     select_circle: SelectCircle,
     pinned_indicator: gtk::Image,
     index_lbl: gtk::Label,
-    img_eye_btn: Option<gtk::Button>,
     actions_box: gtk::Box,
     actions_revealer: Option<gtk::Revealer>,
     has_quick_index: bool,
@@ -490,25 +489,6 @@ impl ClipboardCard {
         index_lbl.set_no_show_all(true);
         index_lbl.set_visible(quick_index.is_some() && !item.pinned);
 
-        let mut img_eye_btn: Option<gtk::Button> = None;
-        if item.item_type == "image" {
-            let eye = gtk::Button::new();
-            eye.style_context().add_class("img-eye-btn");
-            eye.set_relief(gtk::ReliefStyle::None);
-            eye.set_can_focus(false);
-            eye.set_size_request(34, 26);
-            eye.set_tooltip_text(Some("Preview full image"));
-            let eye_img = svg_gtk_image("eye", "#F2F2F5", 15);
-            eye.set_image(Some(&eye_img));
-            eye.set_always_show_image(true);
-            eye.set_valign(gtk::Align::Center);
-            eye.set_no_show_all(true);
-            set_pointer_cursor(&eye);
-            let prev_cb = Rc::clone(&callbacks.on_preview);
-            eye.connect_clicked(move |_| prev_cb(item_id));
-            img_eye_btn = Some(eye);
-        }
-
         // Action toolbar
         let actions_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         actions_box.set_valign(gtk::Align::Start);
@@ -601,10 +581,6 @@ impl ClipboardCard {
             dim_lbl.set_xalign(0.0);
             dim_lbl.set_ellipsize(pango::EllipsizeMode::End);
             body_row.pack_start(&dim_lbl, true, true, 0);
-
-            if let Some(ref eye) = img_eye_btn {
-                body_row.pack_end(eye, false, false, 0);
-            }
             content_col.pack_start(&body_row, false, false, 0);
         } else if item.item_type == "color" {
             let top_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -797,7 +773,6 @@ impl ClipboardCard {
             select_circle,
             pinned_indicator,
             index_lbl,
-            img_eye_btn,
             actions_box,
             actions_revealer,
             has_quick_index: quick_index.is_some(),
@@ -910,12 +885,9 @@ impl ClipboardCard {
             } else {
                 self.actions_box.set_visible(false);
             }
-            if let Some(ref eye) = self.img_eye_btn {
-                eye.set_visible(true);
-            }
             self.pinned_indicator.set_visible(self.is_pinned);
             self.index_lbl
-                .set_visible(self.has_quick_index && !self.is_pinned && self.img_eye_btn.is_none());
+                .set_visible(self.has_quick_index && !self.is_pinned);
             return;
         }
 
@@ -927,9 +899,6 @@ impl ClipboardCard {
             self.actions_box.set_visible(show_actions);
         }
 
-        if let Some(ref eye) = self.img_eye_btn {
-            eye.set_visible(!show_actions);
-        }
         self.pinned_indicator
             .set_visible(self.is_pinned && !show_actions);
         self.index_lbl

@@ -17,8 +17,8 @@ use crate::storage::{ClipboardItem, ClipboardStore};
 use crate::styles::{cairo_rounded_rect, connect_draw_after, PIN_GOLD};
 use crate::ui_cards::{set_named_cursor, set_pointer_cursor, CardCallbacks, ClipboardCard};
 use crate::ui_drawers::{
-    attach_scroll_fade, DumpDrawer, DumpDrawerCallbacks, EditDrawer, ImagePreviewDrawer,
-    SettingsDrawer, SettingsDrawerCallbacks,
+    attach_scroll_fade, DumpDrawer, DumpDrawerCallbacks, EditDrawer, ImageLightboxCallbacks,
+    ImageLightboxWindow, ImagePreviewDrawer, SettingsDrawer, SettingsDrawerCallbacks,
 };
 use crate::ui_tabs::{
     EmojiTab, ExpressionTabCallbacks, GifTab, GifTabCallbacks, HorizontalPillBar, KaomojiTab,
@@ -254,6 +254,7 @@ impl HeaderActionButton {
 struct PrivacyCurtain {
     widget: gtk::DrawingArea,
     opacity: Rc<Cell<f64>>,
+    title: Rc<RefCell<String>>,
     subtitle: Rc<RefCell<String>>,
     fading_out: Rc<Cell<bool>>,
     anim_gen: Rc<Cell<u64>>,
@@ -278,14 +279,16 @@ impl PrivacyCurtain {
         set_pointer_cursor(&area);
 
         let opacity = Rc::new(Cell::new(0.0));
+        let title = Rc::new(RefCell::new("Pinned · Hover to Peek".to_string()));
         let subtitle = Rc::new(RefCell::new(
-            "Hover or click to reveal clipboard content".to_string(),
+            "Move cursor here or click to reveal".to_string(),
         ));
         let fading_out = Rc::new(Cell::new(false));
         let anim_gen = Rc::new(Cell::new(0u64));
 
         let eye_surf = render_svg_surface("eye", "#74D2FC", 46);
         let op_d = Rc::clone(&opacity);
+        let title_d = Rc::clone(&title);
         let sub_d = Rc::clone(&subtitle);
 
         area.connect_draw(move |da, cr| {
@@ -337,10 +340,10 @@ impl PrivacyCurtain {
             cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
             cr.select_font_face("Inter", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
             cr.set_font_size(16.0);
-            let title = "Privacy Shield Active";
-            if let Ok(ext) = cr.text_extents(title) {
-                cr.move_to((w - ext.width()) / 2.0, cy + 20.0);
-                let _ = cr.show_text(title);
+            let title_str = title_d.borrow().clone();
+            if let Ok(ext) = cr.text_extents(&title_str) {
+                cr.move_to(((w - ext.width()) / 2.0).max(16.0), cy + 20.0);
+                let _ = cr.show_text(&title_str);
             }
 
             cr.set_source_rgba(216.0 / 255.0, 218.0 / 255.0, 223.0 / 255.0, 1.0);
@@ -401,6 +404,7 @@ impl PrivacyCurtain {
         Self {
             widget: area,
             opacity,
+            title,
             subtitle,
             fading_out,
             anim_gen,
@@ -422,7 +426,8 @@ impl PrivacyCurtain {
         }
     }
 
-    fn fade_in(&self, reason: &str, animate: bool) {
+    fn fade_in_with_title(&self, title: &str, reason: &str, animate: bool) {
+        *self.title.borrow_mut() = title.to_string();
         *self.subtitle.borrow_mut() = reason.to_string();
         self.fading_out.set(false);
         let gen = self.anim_gen.get().wrapping_add(1);
@@ -710,6 +715,8 @@ struct PopupState {
     toast_gen: u64,
     search_debounce_gen: u64,
     curtain_leave_gen: u64,
+    curtain_is_shield: bool,
+    focus_lost_gen: u64,
     focus_watch_gen: u64,
     resize_done_gen: u64,
     shield_tick: u64,
@@ -752,6 +759,7 @@ pub struct ClipFloatPopup {
     settings_drawer: SettingsDrawer,
     edit_drawer: EditDrawer,
     img_drawer: ImagePreviewDrawer,
+    img_lightbox: ImageLightboxWindow,
     footer_lbl: gtk::Label,
     toast_lbl: gtk::Label,
     hint_lbl: gtk::Label,
@@ -816,25 +824,27 @@ impl ClipFloatPopup {
             toast_gen: 0,
             search_debounce_gen: 0,
             curtain_leave_gen: 0,
+            curtain_is_shield: false,
+            focus_lost_gen: 0,
             focus_watch_gen: 0,
             resize_done_gen: 0,
             shield_tick: 0,
             shield_revealed_tool: String::new(),
-            surface_opacity: init_op,
+            surface_opacity: init_op.clamp(0.60, 1.0),
             syncing_search: false,
             user_resizing: false,
         }));
 
         // Paint Liquid Graphite Glass shell directly on top-level window background
-        {
-            let st_draw = Rc::clone(&state);
-            window.connect_draw(move |win, cr| {
-                let w = win.allocated_width() as f64;
-                let h = win.allocated_height() as f64;
-                paint_liquid_graphite_shell(cr, w, h, st_draw.borrow().surface_opacity);
-                glib::Propagation::Proceed
-            });
-        }
+        // (panel-wide translucency is driven cleanly by window.set_opacity(surface_opacity) so
+        // shell + cards + settings sections stay visually uniform without double-blending!)
+        window.set_opacity(init_op.clamp(0.60, 1.0));
+        window.connect_draw(move |win, cr| {
+            let w = win.allocated_width() as f64;
+            let h = win.allocated_height() as f64;
+            paint_liquid_graphite_shell(cr, w, h, 0.99);
+            glib::Propagation::Proceed
+        });
 
         let root_overlay = gtk::Overlay::new();
         window.add(&root_overlay);
@@ -1255,8 +1265,9 @@ impl ClipFloatPopup {
                     }),
                     on_opacity_preview: Rc::new(move |op| {
                         if let Some(p) = ps_op.borrow().as_ref() {
-                            p.state.borrow_mut().surface_opacity = op.clamp(0.60, 1.0);
-                            p.window.queue_draw();
+                            let clamped = op.clamp(0.60, 1.0);
+                            p.state.borrow_mut().surface_opacity = clamped;
+                            p.window.set_opacity(clamped);
                         }
                     }),
                     on_hotkey_apply: Rc::new(move |b| {
@@ -1320,12 +1331,13 @@ impl ClipFloatPopup {
         };
         stack.add_named(&edit_drawer.widget, PAGE_EDIT);
 
-        // Page 4: Image Preview Drawer
+        // Page 4: Image Preview Drawer (clicking image expands 75% centered screen lightbox)
         let img_drawer = {
             let ps1 = Rc::clone(&popup_slot);
             let ps2 = Rc::clone(&popup_slot);
             let ps3 = Rc::clone(&popup_slot);
             let ps4 = Rc::clone(&popup_slot);
+            let ps5 = Rc::clone(&popup_slot);
             ImagePreviewDrawer::new(
                 Rc::new(move || {
                     if let Some(p) = ps1.borrow().as_ref() {
@@ -1347,9 +1359,46 @@ impl ClipFloatPopup {
                         p.on_save_single_image(id);
                     }
                 }),
+                Rc::new(move |id| {
+                    if let Some(p) = ps5.borrow().as_ref() {
+                        p.on_expand_image_lightbox(id);
+                    }
+                }),
             )
         };
         stack.add_named(&img_drawer.widget, PAGE_IMG_PREVIEW);
+
+        // Centered 75% screen Liquid-Graphite Lightbox window
+        let img_lightbox = {
+            let ps_close = Rc::clone(&popup_slot);
+            let ps_paste = Rc::clone(&popup_slot);
+            let ps_copy = Rc::clone(&popup_slot);
+            let ps_save = Rc::clone(&popup_slot);
+            ImageLightboxWindow::new(ImageLightboxCallbacks {
+                on_close: Rc::new(move || {
+                    if let Some(p) = ps_close.borrow().as_ref() {
+                        p.finish_modal_and_refocus();
+                    }
+                }),
+                on_paste: Rc::new(move |id| {
+                    if let Some(p) = ps_paste.borrow().as_ref() {
+                        p.state.borrow_mut().modal_open = false;
+                        p.on_card_paste(id);
+                    }
+                }),
+                on_copy: Rc::new(move |id| {
+                    if let Some(p) = ps_copy.borrow().as_ref() {
+                        p.on_card_copy(id);
+                    }
+                }),
+                on_save: Rc::new(move |id| {
+                    if let Some(p) = ps_save.borrow().as_ref() {
+                        p.state.borrow_mut().modal_open = false;
+                        p.on_save_single_image(id);
+                    }
+                }),
+            })
+        };
 
         // ── Footer Bar (fixed-width safe: toast replaces right hint, never widens window!) ──
         let footer_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -1473,6 +1522,7 @@ impl ClipFloatPopup {
             settings_drawer,
             edit_drawer,
             img_drawer,
+            img_lightbox,
             footer_lbl,
             toast_lbl,
             hint_lbl,
@@ -1643,8 +1693,10 @@ impl ClipFloatPopup {
                             && !p2.has_open_child_popup()
                             && !p2.is_pointer_inside_popup()
                         {
-                            p2.privacy_curtain.fade_in(
-                                "Hover or click to reveal clipboard content",
+                            p2.state.borrow_mut().curtain_is_shield = false;
+                            p2.privacy_curtain.fade_in_with_title(
+                                "Pinned · Hover to Peek",
+                                "Move cursor here or click to reveal",
                                 true,
                             );
                         }
@@ -1743,10 +1795,10 @@ impl ClipFloatPopup {
             });
         }
 
-        // Anti-Screenshot Shield 70ms poll timer
+        // Anti-Screenshot Shield 45ms poll timer
         {
             let p = popup.clone();
-            glib::timeout_add_local(Duration::from_millis(70), move || {
+            glib::timeout_add_local(Duration::from_millis(45), move || {
                 p.poll_anti_screenshot();
                 glib::ControlFlow::Continue
             });
@@ -1824,12 +1876,45 @@ impl ClipFloatPopup {
     }
 
     pub fn set_child_popup_open(&self, open: bool) {
-        let mut st = self.state.borrow_mut();
         if open {
+            let mut st = self.state.borrow_mut();
             st.child_popup_count = st.child_popup_count.saturating_add(1);
         } else {
-            st.child_popup_count = st.child_popup_count.saturating_sub(1);
+            // Re-activate ClipFloat BEFORE clearing the guard so GNOME Mutter's transient
+            // focus handoff when a ComboBox dropdown or Entry context menu closes never dismisses us.
+            if self.window.is_visible() {
+                self.activate_popup_window();
+            }
+            let p = self.clone();
+            glib::timeout_add_local_once(Duration::from_millis(100), move || {
+                let mut st = p.state.borrow_mut();
+                st.child_popup_count = st.child_popup_count.saturating_sub(1);
+            });
         }
+    }
+
+    pub fn window_opacity(&self) -> f64 {
+        self.window.opacity()
+    }
+
+    pub fn is_image_lightbox_visible(&self) -> bool {
+        self.img_lightbox.is_visible()
+    }
+
+    pub fn image_lightbox_window(&self) -> gtk::Window {
+        self.img_lightbox.window.clone()
+    }
+
+    pub fn image_lightbox_frame_size(&self) -> (i32, i32) {
+        self.img_lightbox.frame_size()
+    }
+
+    pub fn close_image_lightbox(&self) {
+        self.img_lightbox.close();
+    }
+
+    pub fn test_simulate_focus_lost(&self) {
+        self.handle_focus_lost();
     }
 
     pub fn has_open_child_popup(&self) -> bool {
@@ -1860,18 +1945,43 @@ impl ClipFloatPopup {
             .unwrap_or(0)
     }
 
-    fn activate_popup_window(&self) {
-        if let Some(gdk_win) = self.window.window() {
+    fn activate_window_native(&self, win: &gtk::Window) {
+        if let Some(gdk_win) = win.window() {
             let ts = gdk_x11_server_time(&gdk_win);
             gdk_x11_set_user_time(&gdk_win, ts);
-            self.window.present_with_time(ts);
+            win.present_with_time(ts);
             let xid = gdk_window_xid(&gdk_win);
             if xid != 0 {
                 self.x11.borrow().activate_window_with_time(xid, ts, true);
             }
         } else {
-            self.window.present_with_time(0);
+            win.present_with_time(0);
         }
+    }
+
+    fn activate_popup_window(&self) {
+        self.activate_window_native(&self.window);
+    }
+
+    /// Re-activate ClipFloat after closing a child modal or lightbox, holding `modal_open`
+    /// for 140ms while GNOME Mutter finishes handing X11 focus back so ClipFloat never self-dismisses.
+    fn finish_modal_and_refocus(&self) {
+        if self.window.is_visible() {
+            self.state.borrow_mut().shown_at = Instant::now();
+            self.activate_popup_window();
+        }
+        let p = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(28), move || {
+            if p.window.is_visible() && !p.img_lightbox.is_visible() && !p.window.is_active() {
+                p.activate_popup_window();
+            }
+        });
+        let p_clr = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(140), move || {
+            if !p_clr.img_lightbox.is_visible() {
+                p_clr.state.borrow_mut().modal_open = false;
+            }
+        });
     }
 
     fn on_privacy_curtain_hovered(&self) {
@@ -1879,40 +1989,137 @@ impl ClipFloatPopup {
             let blocked = self.config.borrow().anti_screenshot
                 && X11Bridge::detect_active_screenshot_tool().is_some();
             if !blocked {
+                self.state.borrow_mut().curtain_is_shield = false;
                 self.privacy_curtain.fade_out(true);
             }
         }
     }
 
+    fn is_active_window_screenshot_tool(&self, active_win: u64) -> bool {
+        if active_win == 0 {
+            return false;
+        }
+        let cls = self.x11.borrow().get_window_wm_class(active_win);
+        X11Bridge::is_screenshot_window_class(&cls)
+    }
+
     fn handle_focus_lost(&self) {
-        let (keep, resizing, elapsed, anti_ss) = {
-            let st = self.state.borrow();
+        let (keep, resizing, elapsed, anti_ss, lost_gen) = {
+            let mut st = self.state.borrow_mut();
+            st.focus_lost_gen = st.focus_lost_gen.wrapping_add(1);
             (
                 st.keep_open,
                 st.user_resizing,
                 st.shown_at.elapsed().as_secs_f64(),
                 self.config.borrow().anti_screenshot,
+                st.focus_lost_gen,
             )
         };
         if !self.window.is_visible() || self.has_open_child_popup() || resizing {
             return;
         }
         if keep {
-            if !self.is_pointer_inside_popup() {
-                self.privacy_curtain
-                    .fade_in("Hover or click to reveal clipboard content", true);
+            if anti_ss {
+                self.state.borrow_mut().curtain_is_shield = true;
+                self.privacy_curtain.fade_in_with_title(
+                    "Anti-Screenshot Shield Active",
+                    "Focus lost — hover or click to reveal",
+                    true,
+                );
+            } else if !self.is_pointer_inside_popup() {
+                self.state.borrow_mut().curtain_is_shield = false;
+                self.privacy_curtain.fade_in_with_title(
+                    "Pinned · Hover to Peek",
+                    "Move cursor here or click to reveal",
+                    true,
+                );
             }
-        } else if (anti_ss && elapsed > 0.12) || elapsed > 0.22 {
-            self.dismiss();
-        } else {
-            // Transient focus drop during GNOME Super+V keybinding ungrab: re-activate cleanly
+            return;
+        }
+
+        // Anti-Screenshot Shield ON: dismiss immediately on ANY focus loss (including GNOME PrintScreen grab)
+        if anti_ss {
+            if elapsed > 0.12 {
+                self.dismiss();
+            } else {
+                let p = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(25), move || {
+                    if p.window.is_visible()
+                        && !p.window.is_active()
+                        && !p.has_open_child_popup()
+                    {
+                        p.activate_popup_window();
+                    }
+                });
+            }
+            return;
+        }
+
+        // Anti-Screenshot Shield OFF:
+        // Distinguish switching to another app window from GNOME Shell's PrintScreen grab
+        // (which sends FocusOut/NotifyGrab while keeping _NET_ACTIVE_WINDOW == own_xid!).
+        if elapsed <= 0.22 {
             let p = self.clone();
             glib::timeout_add_local_once(Duration::from_millis(25), move || {
                 if p.window.is_visible() && !p.window.is_active() && !p.has_open_child_popup() {
                     p.activate_popup_window();
                 }
             });
+            return;
         }
+
+        let x11_avail = {
+            let x = self.x11.borrow();
+            x.available && !x.is_wayland()
+        };
+        if !x11_avail {
+            self.dismiss();
+            return;
+        }
+
+        let own_xid = self.own_xid();
+        let active_win = self.x11.borrow().get_active_window();
+        if own_xid != 0 && active_win != 0 && active_win != own_xid {
+            if !self.is_active_window_screenshot_tool(active_win) {
+                self.dismiss();
+            }
+            return;
+        }
+
+        // _NET_ACTIVE_WINDOW is still own_xid (or 0): either GNOME Shell's PrintScreen
+        // interactive overlay grabbed input (keep visible so user CAN screenshot ClipFloat!),
+        // or FocusOut arrived a few ms before Mutter updated _NET_ACTIVE_WINDOW. Re-check in 70ms.
+        let p = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(70), move || {
+            let still_valid = {
+                let st = p.state.borrow();
+                st.focus_lost_gen == lost_gen
+                    && !st.keep_open
+                    && !st.user_resizing
+                    && !p.config.borrow().anti_screenshot
+            };
+            if !still_valid
+                || !p.window.is_visible()
+                || p.window.is_active()
+                || p.has_open_child_popup()
+            {
+                return;
+            }
+            let own = p.own_xid();
+            let act = p.x11.borrow().get_active_window();
+            if own != 0 && act == own {
+                // Still the active EWMH window during a Shell modal grab (e.g. PrintScreen):
+                // keep ClipFloat visible because Anti-Screenshot Shield is OFF!
+                return;
+            }
+            if act != 0 && p.is_active_window_screenshot_tool(act) {
+                return;
+            }
+            if act == 0 && p.x11.borrow().is_printscreen_pressed() {
+                return;
+            }
+            p.dismiss();
+        });
     }
 
     pub fn set_update_available(&self, res: &UpdateCheckResult) {
@@ -2125,12 +2332,27 @@ impl ClipFloatPopup {
                 let active_win = p.x11.borrow().get_active_window();
                 let own_xid = p.own_xid();
                 if active_win != 0 && own_xid != 0 && active_win != own_xid {
+                    let anti_ss = p.config.borrow().anti_screenshot;
+                    if !anti_ss && p.is_active_window_screenshot_tool(active_win) {
+                        return glib::ControlFlow::Continue;
+                    }
                     if keep {
                         if !p.is_pointer_inside_popup() && !p.privacy_curtain.is_visible() {
-                            p.privacy_curtain.fade_in(
-                                "Hover or click to reveal clipboard content",
-                                true,
-                            );
+                            if anti_ss {
+                                p.state.borrow_mut().curtain_is_shield = true;
+                                p.privacy_curtain.fade_in_with_title(
+                                    "Anti-Screenshot Shield Active",
+                                    "Focus lost — hover or click to reveal",
+                                    true,
+                                );
+                            } else {
+                                p.state.borrow_mut().curtain_is_shield = false;
+                                p.privacy_curtain.fade_in_with_title(
+                                    "Pinned · Hover to Peek",
+                                    "Move cursor here or click to reveal",
+                                    true,
+                                );
+                            }
                         }
                     } else {
                         p.dismiss();
@@ -2141,16 +2363,18 @@ impl ClipFloatPopup {
             });
         }
 
-        // Smooth 110ms fade-in
+        // Smooth 110ms fade-in up to user's configured Panel Opacity
         let win_fade = self.window.clone();
+        let st_fade = Rc::clone(&self.state);
         let start = Instant::now();
         glib::timeout_add_local(Duration::from_millis(16), move || {
             if !win_fade.is_visible() {
                 return glib::ControlFlow::Break;
             }
+            let target_op = st_fade.borrow().surface_opacity.clamp(0.60, 1.0);
             let t = (start.elapsed().as_secs_f64() * 1000.0 / 110.0).clamp(0.0, 1.0);
             let eased = 1.0 - (1.0 - t).powi(3);
-            win_fade.set_opacity(eased);
+            win_fade.set_opacity(eased * target_op);
             if t >= 1.0 {
                 glib::ControlFlow::Break
             } else {
@@ -2167,9 +2391,15 @@ impl ClipFloatPopup {
     }
 
     pub fn dismiss(&self) {
+        if self.stack.visible_child_name().as_deref() == Some(PAGE_SETTINGS) {
+            self.settings_drawer.flush_pending_edits();
+        }
+        self.img_lightbox.close_silent();
         {
             let mut st = self.state.borrow_mut();
+            st.modal_open = false;
             st.user_resizing = false;
+            st.curtain_is_shield = false;
             st.focus_watch_gen = st.focus_watch_gen.wrapping_add(1);
         }
         if self.window.is_visible() {
@@ -2203,7 +2433,14 @@ impl ClipFloatPopup {
 
     fn sync_anti_screenshot_guard(&self, on_open: bool) {
         if !self.config.borrow().anti_screenshot || !self.window.is_visible() {
-            if !self.state.borrow().keep_open {
+            let (keep, was_shield) = {
+                let mut st = self.state.borrow_mut();
+                st.shield_revealed_tool.clear();
+                let ws = st.curtain_is_shield;
+                st.curtain_is_shield = false;
+                (st.keep_open, ws)
+            };
+            if !keep || was_shield {
                 self.privacy_curtain.fade_out(false);
             }
             return;
@@ -2211,11 +2448,14 @@ impl ClipFloatPopup {
         if on_open {
             self.state.borrow_mut().shield_revealed_tool.clear();
             if let Some(tool) = X11Bridge::detect_active_screenshot_tool() {
-                self.privacy_curtain.fade_in(
+                self.state.borrow_mut().curtain_is_shield = true;
+                self.privacy_curtain.fade_in_with_title(
+                    "Anti-Screenshot Shield Active",
                     &format!("Screen capture tool active ({tool}) — click to reveal"),
                     true,
                 );
             } else {
+                self.state.borrow_mut().curtain_is_shield = false;
                 self.privacy_curtain.fade_out(false);
             }
         }
@@ -2225,6 +2465,7 @@ impl ClipFloatPopup {
         {
             let mut st = self.state.borrow_mut();
             st.curtain_leave_gen = st.curtain_leave_gen.wrapping_add(1);
+            st.curtain_is_shield = false;
         }
         self.privacy_curtain.fade_out(animate);
         if self.config.borrow().anti_screenshot {
@@ -2240,8 +2481,14 @@ impl ClipFloatPopup {
         }
         if self.x11.borrow().is_printscreen_pressed() {
             if self.state.borrow().keep_open {
-                self.privacy_curtain
-                    .fade_in("PrintScreen detected — click to reveal", true);
+                self.img_lightbox.close_silent();
+                self.state.borrow_mut().modal_open = false;
+                self.state.borrow_mut().curtain_is_shield = true;
+                self.privacy_curtain.fade_in_with_title(
+                    "Anti-Screenshot Shield Active",
+                    "PrintScreen detected — click to reveal",
+                    true,
+                );
             } else {
                 self.dismiss();
             }
@@ -2256,7 +2503,11 @@ impl ClipFloatPopup {
             if let Some(tool) = X11Bridge::detect_active_screenshot_tool() {
                 if tool != self.state.borrow().shield_revealed_tool {
                     if self.state.borrow().keep_open {
-                        self.privacy_curtain.fade_in(
+                        self.img_lightbox.close_silent();
+                        self.state.borrow_mut().modal_open = false;
+                        self.state.borrow_mut().curtain_is_shield = true;
+                        self.privacy_curtain.fade_in_with_title(
+                            "Anti-Screenshot Shield Active",
                             &format!("Screen capture tool active ({tool}) — click to reveal"),
                             true,
                         );
@@ -2807,8 +3058,7 @@ impl ClipFloatPopup {
         let resp = dialog.run();
         let text = entry.text().to_string();
         dialog.close();
-        self.state.borrow_mut().modal_open = false;
-        self.activate_popup_window();
+        self.finish_modal_and_refocus();
 
         if resp != gtk::ResponseType::Ok {
             return;
@@ -2858,6 +3108,50 @@ impl ClipFloatPopup {
         self.update_hints();
     }
 
+    fn current_monitor_workarea(&self) -> (i32, i32, i32, i32) {
+        let (wx, wy) = self.window.position();
+        let (ww, wh) = self.window.size();
+        let cx = wx + ww / 2;
+        let cy = wy + wh / 2;
+        gdk::Display::default()
+            .and_then(|d| {
+                self.window
+                    .window()
+                    .and_then(|gw| d.monitor_at_window(&gw))
+                    .or_else(|| d.monitor_at_point(cx, cy))
+                    .or_else(|| d.primary_monitor())
+            })
+            .map(|m| {
+                let wa = m.workarea();
+                (wa.x(), wa.y(), wa.width(), wa.height())
+            })
+            .unwrap_or((0, 0, 1920, 1080))
+    }
+
+    fn on_expand_image_lightbox(&self, item_id: i64) {
+        let Some(item) = self.store.get_item(item_id) else {
+            return;
+        };
+        let blob = self.store.resolve_blob_path(&item);
+        let mon_rect = self.current_monitor_workarea();
+        self.state.borrow_mut().modal_open = true;
+        if !self
+            .img_lightbox
+            .open(&item, blob.as_deref(), mon_rect, true)
+        {
+            self.state.borrow_mut().modal_open = false;
+            self.show_toast("Image file missing", 2200);
+            return;
+        }
+        self.activate_window_native(&self.img_lightbox.window);
+        let p = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(28), move || {
+            if p.img_lightbox.is_visible() && !p.img_lightbox.window.is_active() {
+                p.activate_window_native(&p.img_lightbox.window);
+            }
+        });
+    }
+
     fn on_edit_saved(&self, item_id: i64, new_text: String, paste_after: bool) {
         if new_text.trim().is_empty() {
             self.show_toast("Snippet cannot be empty", 2200);
@@ -2882,12 +3176,19 @@ impl ClipFloatPopup {
 
     pub fn show_main_page(&self) {
         let prev = self.stack.visible_child_name().map(|s| s.to_string());
+        if prev.as_deref() == Some(PAGE_SETTINGS) {
+            self.settings_drawer.flush_pending_edits();
+        }
         self.stack.set_visible_child_name(PAGE_MAIN);
         if let Some(p) = prev {
             match p.as_str() {
                 PAGE_DUMP => self.dump_drawer.clear_buffers(),
                 PAGE_EDIT => self.edit_drawer.clear_buffers(),
-                PAGE_IMG_PREVIEW => self.img_drawer.clear_preview(),
+                PAGE_IMG_PREVIEW => {
+                    self.img_lightbox.close_silent();
+                    self.state.borrow_mut().modal_open = false;
+                    self.img_drawer.clear_preview();
+                }
                 _ => {}
             }
         }
@@ -3105,8 +3406,7 @@ impl ClipFloatPopup {
         let resp = dialog.run();
         let chosen = dialog.filename();
         dialog.close();
-        self.state.borrow_mut().modal_open = false;
-        self.activate_popup_window();
+        self.finish_modal_and_refocus();
 
         if resp == gtk::ResponseType::Accept {
             if let Some(path) = chosen {
@@ -3149,8 +3449,7 @@ impl ClipFloatPopup {
         let resp = dialog.run();
         let dest = dialog.filename();
         dialog.close();
-        self.state.borrow_mut().modal_open = false;
-        self.activate_popup_window();
+        self.finish_modal_and_refocus();
 
         if resp == gtk::ResponseType::Accept {
             if let Some(d) = dest {
@@ -3175,7 +3474,7 @@ impl ClipFloatPopup {
         (self.callbacks.on_privacy_settings_changed)();
         let (_, unpinned, pinned) = self.store.counts();
         self.settings_drawer
-            .refresh(unpinned, pinned, self.store.image_cache_bytes());
+            .update_usage_only(unpinned, pinned, self.store.image_cache_bytes());
         let (lim, plim) = {
             let c = self.config.borrow();
             (
@@ -3275,6 +3574,16 @@ impl ClipFloatPopup {
                 && (kv == gdk::keys::constants::Return || kv == gdk::keys::constants::KP_Enter)
             {
                 self.edit_drawer.trigger_save_and_paste();
+                return true;
+            }
+            return false;
+        }
+        if cur_page == PAGE_IMG_PREVIEW {
+            if kv == gdk::keys::constants::space
+                || kv == gdk::keys::constants::f
+                || kv == gdk::keys::constants::F
+            {
+                self.img_drawer.trigger_expand();
                 return true;
             }
             return false;
@@ -3397,8 +3706,11 @@ impl ClipFloatPopup {
     }
 
     pub fn show_privacy_curtain_for_preview(&self) {
-        self.privacy_curtain
-            .fade_in("Hover or click to reveal clipboard content", false);
+        self.privacy_curtain.fade_in_with_title(
+            "Pinned · Hover to Peek",
+            "Move cursor here or click to reveal",
+            false,
+        );
     }
 
     pub fn open_edit_for_preview(&self, item_id: i64) {
@@ -3407,5 +3719,29 @@ impl ClipFloatPopup {
 
     pub fn open_image_preview_for_preview(&self, item_id: i64) {
         self.on_card_preview(item_id);
+    }
+
+    pub fn open_image_lightbox_for_preview(
+        &self,
+        item_id: i64,
+        mon_rect: Option<(i32, i32, i32, i32)>,
+    ) -> bool {
+        let Some(item) = self.store.get_item(item_id) else {
+            return false;
+        };
+        let blob = self.store.resolve_blob_path(&item);
+        let rect = mon_rect.unwrap_or_else(|| self.current_monitor_workarea());
+        self.state.borrow_mut().modal_open = true;
+        let ok = self
+            .img_lightbox
+            .open(&item, blob.as_deref(), rect, false);
+        if !ok {
+            self.state.borrow_mut().modal_open = false;
+        }
+        ok
+    }
+
+    pub fn trigger_image_preview_expand(&self) {
+        self.img_drawer.trigger_expand();
     }
 }

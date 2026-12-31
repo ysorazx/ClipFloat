@@ -501,19 +501,6 @@ button.card-action-btn.danger:hover {
     background-color: rgba(255, 122, 115, 0.24);
     border-color: rgba(255, 138, 130, 0.62);
 }
-button.img-eye-btn {
-    background-color: rgba(255, 255, 255, 0.09);
-    background-image: none;
-    border: 1px solid rgba(255, 255, 255, 0.26);
-    border-radius: 7px;
-    min-width: 32px;
-    min-height: 24px;
-    padding: 0px;
-}
-button.img-eye-btn:hover {
-    background-color: rgba(255, 255, 255, 0.18);
-    border-color: rgba(255, 255, 255, 0.42);
-}
 
 /* ── Layered Liquid-Graphite Clipboard Cards ── */
 .clipboard-card {

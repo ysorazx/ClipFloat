@@ -683,6 +683,16 @@ impl X11Bridge {
         byte_idx < 32 && ((keymap[byte_idx] as u8) & (1 << (kc % 8))) != 0
     }
 
+    pub fn is_screenshot_window_class(wm_class: &str) -> bool {
+        let low = wm_class.replace('\0', " ").to_lowercase();
+        if low.trim().is_empty() {
+            return false;
+        }
+        SCREENSHOT_PROCESS_NAMES
+            .iter()
+            .any(|&tool| low.contains(tool))
+    }
+
     pub fn detect_active_screenshot_tool() -> Option<String> {
         let my_pid = std::process::id().to_string();
         let entries = fs::read_dir("/proc").ok()?;

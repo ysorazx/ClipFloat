@@ -11,6 +11,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::classifier::{format_dump_text, format_size};
 use crate::config::{
@@ -21,7 +22,7 @@ use crate::hotkey_manager::{AVAILABLE_DUMP_HOTKEYS, AVAILABLE_HOTKEYS};
 use crate::icons::svg_gtk_image;
 use crate::storage::ClipboardItem;
 use crate::styles::{cairo_rounded_rect, connect_draw_after, ToggleSwitch, ACCENT_TEXT};
-use crate::ui_cards::{format_commas, open_url_external, set_pointer_cursor};
+use crate::ui_cards::{format_commas, open_url_external, set_named_cursor, set_pointer_cursor};
 use crate::updater::{
     apply_https_update, check_for_updates, read_local_version_info, UpdateCheckResult,
 };
@@ -726,6 +727,8 @@ struct SettingsState {
     pin_dragging: bool,
     opacity_save_gen: u64,
     limit_commit_gen: u64,
+    ignored_save_gen: u64,
+    gif_key_save_gen: u64,
 }
 
 #[derive(Clone)]
@@ -808,10 +811,58 @@ impl SettingsDrawer {
 
         let toggle_row = |label: &str, sw: &ToggleSwitch| -> gtk::Box {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let lbl_ebox = gtk::EventBox::new();
+            lbl_ebox.set_visible_window(false);
+            lbl_ebox.add_events(
+                gdk::EventMask::BUTTON_PRESS_MASK
+                    | gdk::EventMask::BUTTON_RELEASE_MASK
+                    | gdk::EventMask::LEAVE_NOTIFY_MASK,
+            );
+            set_pointer_cursor(&lbl_ebox);
             let lbl = gtk::Label::new(Some(label));
             lbl.set_xalign(0.0);
             lbl.set_line_wrap(true);
-            row.pack_start(&lbl, true, true, 0);
+            lbl_ebox.add(&lbl);
+
+            let pressed = Rc::new(Cell::new(false));
+            {
+                let pr = Rc::clone(&pressed);
+                lbl_ebox.connect_button_press_event(move |_, ev| {
+                    if ev.button() == 1 {
+                        pr.set(true);
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let pr = Rc::clone(&pressed);
+                let sw_click = sw.clone();
+                lbl_ebox.connect_button_release_event(move |w, ev| {
+                    if ev.button() == 1 && pr.replace(false) {
+                        let (x, y) = ev.position();
+                        let alloc = w.allocation();
+                        if x >= 0.0
+                            && y >= 0.0
+                            && x <= alloc.width() as f64
+                            && y <= alloc.height() as f64
+                        {
+                            sw_click.toggle();
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let pr = Rc::clone(&pressed);
+                lbl_ebox.connect_leave_notify_event(move |_, _| {
+                    pr.set(false);
+                    glib::Propagation::Proceed
+                });
+            }
+
+            row.pack_start(&lbl_ebox, true, true, 0);
             row.pack_end(&sw.widget, false, false, 0);
             row
         };
@@ -1263,6 +1314,8 @@ impl SettingsDrawer {
                 pin_dragging: false,
                 opacity_save_gen: 0,
                 limit_commit_gen: 0,
+                ignored_save_gen: 0,
+                gif_key_save_gen: 0,
             })),
         };
 
@@ -1462,10 +1515,27 @@ impl SettingsDrawer {
             });
         }
 
-        // Ignored apps
+        // Ignored apps (debounced live auto-save + Enter + focus-out, dirty-checked)
         {
             let d = drawer.clone();
-            ignored_edit.connect_activate(move |_| d.save_ignored_apps());
+            ignored_edit.connect_changed(move |_| {
+                if d.state.borrow().syncing {
+                    return;
+                }
+                let gen = {
+                    let mut st = d.state.borrow_mut();
+                    st.ignored_save_gen = st.ignored_save_gen.wrapping_add(1);
+                    st.ignored_save_gen
+                };
+                let d_deb = d.clone();
+                glib::timeout_add_local_once(Duration::from_millis(450), move || {
+                    if d_deb.state.borrow().ignored_save_gen == gen {
+                        d_deb.save_ignored_apps();
+                    }
+                });
+            });
+            let d1 = drawer.clone();
+            ignored_edit.connect_activate(move |_| d1.save_ignored_apps());
             let d2 = drawer.clone();
             ignored_edit.connect_focus_out_event(move |_, _| {
                 d2.save_ignored_apps();
@@ -1473,10 +1543,27 @@ impl SettingsDrawer {
             });
         }
 
-        // GIF API
+        // GIF API (debounced live auto-save + provider change + Enter + focus-out, dirty-checked)
         {
             let d = drawer.clone();
             gif_prov_combo.connect_changed(move |_| d.save_gif_config());
+            let d1 = drawer.clone();
+            gif_key_edit.connect_changed(move |_| {
+                if d1.state.borrow().syncing {
+                    return;
+                }
+                let gen = {
+                    let mut st = d1.state.borrow_mut();
+                    st.gif_key_save_gen = st.gif_key_save_gen.wrapping_add(1);
+                    st.gif_key_save_gen
+                };
+                let d_deb = d1.clone();
+                glib::timeout_add_local_once(Duration::from_millis(450), move || {
+                    if d_deb.state.borrow().gif_key_save_gen == gen {
+                        d_deb.save_gif_config();
+                    }
+                });
+            });
             let d2 = drawer.clone();
             gif_key_edit.connect_activate(move |_| d2.save_gif_config());
             let d3 = drawer.clone();
@@ -1542,15 +1629,9 @@ impl SettingsDrawer {
         drawer
     }
 
-    pub fn refresh(&self, unpinned: usize, pinned: usize, img_bytes: u64) {
-        {
-            let mut st = self.state.borrow_mut();
-            st.syncing = true;
-            st.confirm_clear_all = false;
-        }
-        self.clear_all_btn.set_label("Clear All History");
-
-        let cfg = self.config.borrow().clone();
+    /// Update only the storage usage summary label without clobbering unapplied combos or typed text.
+    pub fn update_usage_only(&self, unpinned: usize, pinned: usize, img_bytes: u64) {
+        let cfg = self.config.borrow();
         let lim_str = if cfg.max_history == 0 {
             "∞".to_string()
         } else {
@@ -1565,6 +1646,40 @@ impl SettingsDrawer {
             "Storing {unpinned} / {lim_str} unpinned · {pinned} / {pin_str} pinned · {} images",
             format_size(img_bytes)
         ));
+    }
+
+    /// Commit any typed SpinButton numbers and pending text entries when leaving Settings
+    /// (important because Back/header buttons use can_focus=false so entries don't get focus-out).
+    pub fn flush_pending_edits(&self) {
+        if self.state.borrow().syncing {
+            return;
+        }
+        for sp in [
+            &self.limit_spin,
+            &self.pin_spin,
+            &self.max_item_spin,
+            &self.max_cache_spin,
+            &self.max_gif_spin,
+            &self.idle_min_spin,
+        ] {
+            if sp.is_sensitive() {
+                sp.update();
+            }
+        }
+        self.save_ignored_apps();
+        self.save_gif_config();
+    }
+
+    pub fn refresh(&self, unpinned: usize, pinned: usize, img_bytes: u64) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.syncing = true;
+            st.confirm_clear_all = false;
+        }
+        self.clear_all_btn.set_label("Clear All History");
+        self.update_usage_only(unpinned, pinned, img_bytes);
+
+        let cfg = self.config.borrow().clone();
 
         let is_unlim = cfg.max_history == 0;
         self.limit_slider.set_sensitive(!is_unlim);
@@ -1746,27 +1861,48 @@ impl SettingsDrawer {
             .map(|a| a.trim().to_lowercase())
             .filter(|a| !a.is_empty())
             .collect();
-        {
+        let changed = {
             let mut cfg = self.config.borrow_mut();
-            cfg.ignored_apps = apps;
-            let _ = cfg.save();
+            if cfg.ignored_apps == apps {
+                false
+            } else {
+                cfg.ignored_apps = apps;
+                let _ = cfg.save();
+                true
+            }
+        };
+        if changed {
+            (self.callbacks.on_config_updated)();
         }
-        (self.callbacks.on_config_updated)();
     }
 
     fn save_gif_config(&self) {
         if self.state.borrow().syncing {
             return;
         }
-        {
+        let new_prov = self.gif_prov_combo.active_id().map(|s| s.to_string());
+        let new_key = self.gif_key_edit.text().trim().to_string();
+        let changed = {
             let mut cfg = self.config.borrow_mut();
-            if let Some(p) = self.gif_prov_combo.active_id() {
-                cfg.gif_provider = p.to_string();
+            let prov_changed = new_prov
+                .as_deref()
+                .map(|p| p != cfg.gif_provider)
+                .unwrap_or(false);
+            let key_changed = new_key != cfg.gif_api_key;
+            if !prov_changed && !key_changed {
+                false
+            } else {
+                if let Some(p) = new_prov {
+                    cfg.gif_provider = p;
+                }
+                cfg.gif_api_key = new_key;
+                let _ = cfg.save();
+                true
             }
-            cfg.gif_api_key = self.gif_key_edit.text().trim().to_string();
-            let _ = cfg.save();
+        };
+        if changed {
+            (self.callbacks.on_gif_config_updated)();
         }
-        (self.callbacks.on_gif_config_updated)();
     }
 
     pub fn trigger_check_updates(&self) {
@@ -2023,13 +2159,15 @@ impl EditDrawer {
     }
 }
 
-// ── ImagePreviewDrawer (rounded Cairo lightbox) ─────────────────────────
+// ── ImagePreviewDrawer (rounded Cairo preview — click image to expand 75% lightbox) ──
 
 struct LightboxState {
     pixbuf: Option<Pixbuf>,
     scaled: Option<Pixbuf>,
     scaled_key: (i32, i32),
     empty_text: String,
+    hovered: bool,
+    image_rect: (f64, f64, f64, f64),
 }
 
 #[derive(Clone)]
@@ -2039,6 +2177,7 @@ pub struct ImagePreviewDrawer {
     canvas: gtk::DrawingArea,
     meta_lbl: gtk::Label,
     state: Rc<RefCell<LightboxState>>,
+    on_expand: Rc<dyn Fn(i64)>,
 }
 
 impl ImagePreviewDrawer {
@@ -2047,6 +2186,7 @@ impl ImagePreviewDrawer {
         on_paste: Rc<dyn Fn(i64)>,
         on_copy: Rc<dyn Fn(i64)>,
         on_save: Rc<dyn Fn(i64)>,
+        on_expand: Rc<dyn Fn(i64)>,
     ) -> Self {
         let lay = gtk::Box::new(gtk::Orientation::Vertical, 10);
         lay.set_margin_start(2);
@@ -2066,9 +2206,20 @@ impl ImagePreviewDrawer {
             scaled: None,
             scaled_key: (0, 0),
             empty_text: String::new(),
+            hovered: false,
+            image_rect: (0.0, 0.0, 0.0, 0.0),
         }));
 
         let canvas = gtk::DrawingArea::new();
+        canvas.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::BUTTON_RELEASE_MASK
+                | gdk::EventMask::ENTER_NOTIFY_MASK
+                | gdk::EventMask::LEAVE_NOTIFY_MASK,
+        );
+        set_named_cursor(&canvas, "zoom-in");
+        canvas.set_tooltip_text(Some("Click image to expand full view"));
+
         let st_draw = Rc::clone(&state);
         canvas.connect_draw(move |da, cr| {
             let w = da.allocated_width() as f64;
@@ -2076,6 +2227,7 @@ impl ImagePreviewDrawer {
             let mut st = st_draw.borrow_mut();
 
             if st.pixbuf.is_none() {
+                st.image_rect = (0.0, 0.0, 0.0, 0.0);
                 cairo_rounded_rect(cr, 4.0, 4.0, (w - 8.0).max(1.0), (h - 8.0).max(1.0), 12.0);
                 cr.set_source_rgba(30.0 / 255.0, 31.0 / 255.0, 34.0 / 255.0, 1.0);
                 let _ = cr.fill_preserve();
@@ -2114,11 +2266,14 @@ impl ImagePreviewDrawer {
                 }
             }
 
+            let hovered = st.hovered;
+            let mut rect_out = (0.0, 0.0, 0.0, 0.0);
             if let Some(ref sc) = st.scaled {
                 let dw = sc.width() as f64 / 2.0;
                 let dh = sc.height() as f64 / 2.0;
                 let x = (w - dw) / 2.0;
                 let y = (h - dh) / 2.0;
+                rect_out = (x, y, dw, dh);
 
                 let _ = cr.save();
                 cairo_rounded_rect(cr, x, y, dw, dh, 12.0);
@@ -2130,10 +2285,37 @@ impl ImagePreviewDrawer {
                 let _ = cr.restore();
 
                 cairo_rounded_rect(cr, x, y, dw, dh, 12.0);
-                cr.set_source_rgba(1.0, 1.0, 1.0, 62.0 / 255.0);
-                cr.set_line_width(1.1);
+                if hovered {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 120.0 / 255.0);
+                    cr.set_line_width(1.35);
+                } else {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 62.0 / 255.0);
+                    cr.set_line_width(1.1);
+                }
                 let _ = cr.stroke();
+
+                if hovered && dw >= 104.0 && dh >= 40.0 {
+                    let badge_txt = "Click to expand";
+                    cr.select_font_face("Inter", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+                    cr.set_font_size(11.0);
+                    if let Ok(ext) = cr.text_extents(badge_txt) {
+                        let pw = ext.width() + 18.0;
+                        let ph = 24.0;
+                        let px = x + dw - pw - 8.0;
+                        let py = y + dh - ph - 8.0;
+                        cairo_rounded_rect(cr, px, py, pw, ph, 12.0);
+                        cr.set_source_rgba(16.0 / 255.0, 17.0 / 255.0, 20.0 / 255.0, 0.84);
+                        let _ = cr.fill_preserve();
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.30);
+                        cr.set_line_width(1.0);
+                        let _ = cr.stroke();
+                        cr.set_source_rgba(246.0 / 255.0, 246.0 / 255.0, 249.0 / 255.0, 1.0);
+                        cr.move_to(px + 9.0, py + (ph + ext.height()) / 2.0 - 1.0);
+                        let _ = cr.show_text(badge_txt);
+                    }
+                }
             }
+            st.image_rect = rect_out;
             glib::Propagation::Proceed
         });
         lay.pack_start(&canvas, true, true, 0);
@@ -2179,6 +2361,61 @@ impl ImagePreviewDrawer {
         lay.pack_start(&row, false, false, 0);
 
         let item_id = Rc::new(Cell::new(-1i64));
+        let pressed = Rc::new(Cell::new(false));
+        {
+            let st_h = Rc::clone(&state);
+            canvas.connect_enter_notify_event(move |da, _| {
+                st_h.borrow_mut().hovered = true;
+                da.queue_draw();
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let st_h = Rc::clone(&state);
+            let pr = Rc::clone(&pressed);
+            canvas.connect_leave_notify_event(move |da, _| {
+                pr.set(false);
+                st_h.borrow_mut().hovered = false;
+                da.queue_draw();
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let pr = Rc::clone(&pressed);
+            canvas.connect_button_press_event(move |_, ev| {
+                if ev.button() == 1 {
+                    pr.set(true);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let pr = Rc::clone(&pressed);
+            let st_c = Rc::clone(&state);
+            let id_ref = Rc::clone(&item_id);
+            let expand_cb = Rc::clone(&on_expand);
+            canvas.connect_button_release_event(move |w, ev| {
+                if ev.button() == 1 && pr.replace(false) {
+                    let (x, y) = ev.position();
+                    let aw = w.allocated_width() as f64;
+                    let ah = w.allocated_height() as f64;
+                    if x >= 0.0
+                        && y >= 0.0
+                        && x <= aw
+                        && y <= ah
+                        && st_c.borrow().pixbuf.is_some()
+                    {
+                        let id = id_ref.get();
+                        if id > 0 {
+                            expand_cb(id);
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
         {
             let id_ref = Rc::clone(&item_id);
             p_btn.connect_clicked(move |_| {
@@ -2213,23 +2450,33 @@ impl ImagePreviewDrawer {
             canvas,
             meta_lbl,
             state,
+            on_expand,
+        }
+    }
+
+    pub fn trigger_expand(&self) {
+        let id = self.item_id.get();
+        if id > 0 && self.state.borrow().pixbuf.is_some() {
+            (self.on_expand)(id);
         }
     }
 
     pub fn load_item(&self, item: &ClipboardItem, blob_path: Option<&Path>) {
         self.item_id.set(item.id);
         self.meta_lbl.set_text(&format!(
-            "{} × {} px  ·  {}",
+            "{} × {} px  ·  {}  ·  Click image to expand",
             item.image_width,
             item.image_height,
             format_size(item.size_bytes)
         ));
-        let pb = blob_path.and_then(|p| if p.is_file() { Pixbuf::from_file(p).ok() } else { None });
+        let pb = blob_path
+            .and_then(|p| if p.is_file() { Pixbuf::from_file(p).ok() } else { None });
         {
             let mut st = self.state.borrow_mut();
             st.pixbuf = pb;
             st.scaled = None;
             st.scaled_key = (0, 0);
+            st.hovered = false;
             st.empty_text = "Image file missing".to_string();
         }
         self.canvas.queue_draw();
@@ -2242,8 +2489,537 @@ impl ImagePreviewDrawer {
             st.pixbuf = None;
             st.scaled = None;
             st.scaled_key = (0, 0);
+            st.hovered = false;
+            st.image_rect = (0.0, 0.0, 0.0, 0.0);
             st.empty_text.clear();
         }
         self.meta_lbl.set_text("");
+    }
+}
+
+// ── ImageLightboxWindow (centered 75% Liquid-Graphite screen lightbox) ───
+
+#[derive(Clone)]
+pub struct ImageLightboxCallbacks {
+    pub on_close: Rc<dyn Fn()>,
+    pub on_paste: Rc<dyn Fn(i64)>,
+    pub on_copy: Rc<dyn Fn(i64)>,
+    pub on_save: Rc<dyn Fn(i64)>,
+}
+
+struct FullLightboxState {
+    pixbuf: Option<Pixbuf>,
+    scaled: Option<Pixbuf>,
+    scaled_key: (i32, i32),
+    frame_w: i32,
+    frame_h: i32,
+    fade_gen: u64,
+    shown_at: Instant,
+}
+
+#[derive(Clone)]
+pub struct ImageLightboxWindow {
+    pub window: gtk::Window,
+    frame_box: gtk::Box,
+    canvas: gtk::DrawingArea,
+    meta_lbl: gtk::Label,
+    hint_lbl: gtk::Label,
+    item_id: Rc<Cell<i64>>,
+    state: Rc<RefCell<FullLightboxState>>,
+    callbacks: ImageLightboxCallbacks,
+}
+
+impl ImageLightboxWindow {
+    pub fn new(callbacks: ImageLightboxCallbacks) -> Self {
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        window.set_title("ClipFloat Image Lightbox");
+        window.set_decorated(false);
+        window.set_keep_above(true);
+        window.set_skip_taskbar_hint(true);
+        window.set_skip_pager_hint(true);
+        window.set_type_hint(gdk::WindowTypeHint::Utility);
+        window.set_accept_focus(true);
+        window.set_app_paintable(true);
+        window.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::BUTTON_RELEASE_MASK
+                | gdk::EventMask::KEY_PRESS_MASK,
+        );
+
+        if let Some(screen) = gtk::prelude::GtkWindowExt::screen(&window) {
+            if let Some(visual) = screen.rgba_visual() {
+                window.set_visual(Some(&visual));
+            }
+        }
+
+        let state = Rc::new(RefCell::new(FullLightboxState {
+            pixbuf: None,
+            scaled: None,
+            scaled_key: (0, 0),
+            frame_w: 960,
+            frame_h: 640,
+            fade_gen: 0,
+            shown_at: Instant::now(),
+        }));
+
+        // Centered Liquid-Graphite frame inside the full-monitor dimmed backdrop
+        let frame_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        frame_box.set_halign(gtk::Align::Center);
+        frame_box.set_valign(gtk::Align::Center);
+        frame_box.set_margin_start(0);
+        frame_box.set_margin_end(0);
+        frame_box.set_margin_top(0);
+        frame_box.set_margin_bottom(0);
+
+        let frame_inner = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        frame_inner.set_margin_start(14);
+        frame_inner.set_margin_end(14);
+        frame_inner.set_margin_top(14);
+        frame_inner.set_margin_bottom(12);
+        frame_box.pack_start(&frame_inner, true, true, 0);
+
+        let canvas = gtk::DrawingArea::new();
+        {
+            let st_draw = Rc::clone(&state);
+            canvas.connect_draw(move |da, cr| {
+                let w = da.allocated_width() as f64;
+                let h = da.allocated_height() as f64;
+                if w <= 4.0 || h <= 4.0 {
+                    return glib::Propagation::Proceed;
+                }
+                let mut st = st_draw.borrow_mut();
+                if st.pixbuf.is_none() {
+                    return glib::Propagation::Proceed;
+                }
+
+                let avail_w = (w as i32 - 4).max(40);
+                let avail_h = (h as i32 - 4).max(40);
+                let key = (avail_w, avail_h);
+                if st.scaled.is_none() || st.scaled_key != key {
+                    if let Some(ref src) = st.pixbuf {
+                        let sw = src.width() as f64;
+                        let sh = src.height() as f64;
+                        if sw > 0.0 && sh > 0.0 {
+                            let scale = ((avail_w * 2) as f64 / sw)
+                                .min((avail_h * 2) as f64 / sh)
+                                .min(5.0);
+                            let nw = (sw * scale).round().max(2.0) as i32;
+                            let nh = (sh * scale).round().max(2.0) as i32;
+                            st.scaled =
+                                src.scale_simple(nw, nh, gdk_pixbuf::InterpType::Bilinear);
+                            st.scaled_key = key;
+                        }
+                    }
+                }
+
+                if let Some(ref sc) = st.scaled {
+                    let dw = sc.width() as f64 / 2.0;
+                    let dh = sc.height() as f64 / 2.0;
+                    let x = (w - dw) / 2.0;
+                    let y = (h - dh) / 2.0;
+
+                    let _ = cr.save();
+                    cairo_rounded_rect(cr, x, y, dw, dh, 12.0);
+                    cr.clip();
+                    cr.translate(x, y);
+                    cr.scale(0.5, 0.5);
+                    cr.set_source_pixbuf(sc, 0.0, 0.0);
+                    let _ = cr.paint();
+                    let _ = cr.restore();
+
+                    cairo_rounded_rect(cr, x, y, dw, dh, 12.0);
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 56.0 / 255.0);
+                    cr.set_line_width(1.1);
+                    let _ = cr.stroke();
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        frame_inner.pack_start(&canvas, true, true, 0);
+
+        // Sleek bottom bar inside the centered frame
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let left_meta = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        left_meta.set_valign(gtk::Align::Center);
+        let meta_lbl = gtk::Label::new(None);
+        meta_lbl.style_context().add_class("footer-label");
+        meta_lbl.set_xalign(0.0);
+        meta_lbl.set_ellipsize(pango::EllipsizeMode::End);
+        let hint_lbl = gtk::Label::new(Some("Click outside frame or press Esc to return"));
+        hint_lbl.style_context().add_class("meta-label");
+        hint_lbl.set_xalign(0.0);
+        hint_lbl.set_ellipsize(pango::EllipsizeMode::End);
+        left_meta.pack_start(&meta_lbl, false, false, 0);
+        left_meta.pack_start(&hint_lbl, false, false, 0);
+        bar.pack_start(&left_meta, true, true, 0);
+
+        let p_btn = gtk::Button::with_label("Paste Image");
+        p_btn.style_context().add_class("white-btn");
+        p_btn.set_relief(gtk::ReliefStyle::None);
+        p_btn.set_can_focus(false);
+        p_btn.set_size_request(-1, 34);
+        let p_ico = svg_gtk_image("clipboard", "#111113", 15);
+        p_btn.set_image(Some(&p_ico));
+        p_btn.set_always_show_image(true);
+        set_pointer_cursor(&p_btn);
+
+        let c_btn = gtk::Button::with_label("Copy");
+        c_btn.style_context().add_class("secondary-btn");
+        c_btn.set_relief(gtk::ReliefStyle::None);
+        c_btn.set_can_focus(false);
+        c_btn.set_size_request(-1, 34);
+        let c_ico = svg_gtk_image("copy", "#F2F2F5", 14);
+        c_btn.set_image(Some(&c_ico));
+        c_btn.set_always_show_image(true);
+        set_pointer_cursor(&c_btn);
+
+        let s_btn = gtk::Button::with_label("Save");
+        s_btn.style_context().add_class("secondary-btn");
+        s_btn.set_relief(gtk::ReliefStyle::None);
+        s_btn.set_can_focus(false);
+        s_btn.set_size_request(-1, 34);
+        let s_ico = svg_gtk_image("download", "#F2F2F5", 14);
+        s_btn.set_image(Some(&s_ico));
+        s_btn.set_always_show_image(true);
+        set_pointer_cursor(&s_btn);
+
+        let close_btn = gtk::Button::new();
+        close_btn.style_context().add_class("secondary-btn");
+        close_btn.set_relief(gtk::ReliefStyle::None);
+        close_btn.set_can_focus(false);
+        close_btn.set_size_request(34, 34);
+        close_btn.set_tooltip_text(Some("Close preview (Esc)"));
+        let x_ico = svg_gtk_image("close", "#F2F2F5", 14);
+        close_btn.set_image(Some(&x_ico));
+        close_btn.set_always_show_image(true);
+        set_pointer_cursor(&close_btn);
+
+        bar.pack_end(&close_btn, false, false, 0);
+        bar.pack_end(&s_btn, false, false, 0);
+        bar.pack_end(&c_btn, false, false, 0);
+        bar.pack_end(&p_btn, false, false, 0);
+        frame_inner.pack_start(&bar, false, false, 0);
+
+        window.add(&frame_box);
+
+        // Paint translucent dark glass backdrop scrim + centered Liquid Graphite Glass frame
+        {
+            let fb_draw = frame_box.clone();
+            window.connect_draw(move |win, cr| {
+                let total_w = win.allocated_width() as f64;
+                let total_h = win.allocated_height() as f64;
+
+                cr.set_operator(cairo::Operator::Source);
+                cr.set_source_rgba(8.0 / 255.0, 9.0 / 255.0, 12.0 / 255.0, 0.74);
+                let _ = cr.paint();
+                cr.set_operator(cairo::Operator::Over);
+
+                let a = fb_draw.allocation();
+                let fx = a.x() as f64;
+                let fy = a.y() as f64;
+                let fw = a.width() as f64;
+                let fh = a.height() as f64;
+                if fw <= 20.0 || fh <= 20.0 || total_w <= 20.0 || total_h <= 20.0 {
+                    return glib::Propagation::Proceed;
+                }
+
+                // Soft layered drop shadow behind the centered frame
+                for i in (1..=10).rev() {
+                    let spread = (i as f64) * 2.1;
+                    let step_alpha = 0.048 * (11.0 - i as f64) / 10.0;
+                    cairo_rounded_rect(
+                        cr,
+                        fx - spread * 0.7,
+                        fy + 6.0 - spread * 0.45,
+                        fw + spread * 1.4,
+                        fh + spread * 1.2,
+                        17.0 + spread * 0.45,
+                    );
+                    cr.set_source_rgba(0.0, 0.0, 0.0, step_alpha);
+                    let _ = cr.fill();
+                }
+
+                let rad = 16.5;
+                // Deep obsidian matte graphite frame base
+                cairo_rounded_rect(cr, fx, fy, fw, fh, rad);
+                cr.set_source_rgba(23.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0, 0.99);
+                let _ = cr.fill();
+
+                // Clipped studio top-left frost bloom inside frame
+                let _ = cr.save();
+                cairo_rounded_rect(cr, fx, fy, fw, fh, rad);
+                cr.clip();
+
+                let bloom = cairo::RadialGradient::new(
+                    fx,
+                    fy,
+                    0.0,
+                    fx,
+                    fy,
+                    fw.max(fh) * 0.58,
+                );
+                bloom.add_color_stop_rgba(
+                    0.00,
+                    118.0 / 255.0,
+                    119.0 / 255.0,
+                    122.0 / 255.0,
+                    102.0 / 255.0,
+                );
+                bloom.add_color_stop_rgba(
+                    0.32,
+                    72.0 / 255.0,
+                    73.0 / 255.0,
+                    76.0 / 255.0,
+                    48.0 / 255.0,
+                );
+                bloom.add_color_stop_rgba(1.00, 23.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0, 0.0);
+                cr.rectangle(fx, fy, fw, fh);
+                let _ = cr.set_source(&bloom);
+                let _ = cr.fill();
+
+                let _ = cr.restore();
+
+                // Outer feathered silver bezel halo + specular silver rim
+                cairo_rounded_rect(cr, fx - 0.75, fy - 0.75, fw + 1.5, fh + 1.5, 17.25);
+                cr.set_source_rgba(216.0 / 255.0, 218.0 / 255.0, 224.0 / 255.0, 56.0 / 255.0);
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
+
+                cairo_rounded_rect(cr, fx, fy, fw, fh, rad);
+                cr.set_source_rgba(88.0 / 255.0, 90.0 / 255.0, 95.0 / 255.0, 230.0 / 255.0);
+                cr.set_line_width(1.15);
+                let _ = cr.stroke();
+
+                cairo_rounded_rect(cr, fx, fy, fw, fh, rad);
+                let tb_rim = cairo::LinearGradient::new(fx, fy, fx, fy + fh);
+                tb_rim.add_color_stop_rgba(0.00, 228.0 / 255.0, 230.0 / 255.0, 234.0 / 255.0, 230.0 / 255.0);
+                tb_rim.add_color_stop_rgba(0.14, 140.0 / 255.0, 142.0 / 255.0, 148.0 / 255.0, 48.0 / 255.0);
+                tb_rim.add_color_stop_rgba(0.86, 140.0 / 255.0, 142.0 / 255.0, 148.0 / 255.0, 48.0 / 255.0);
+                tb_rim.add_color_stop_rgba(1.00, 206.0 / 255.0, 208.0 / 255.0, 214.0 / 255.0, 210.0 / 255.0);
+                cr.set_line_width(1.2);
+                let _ = cr.set_source(&tb_rim);
+                let _ = cr.stroke();
+
+                glib::Propagation::Proceed
+            });
+        }
+
+        let item_id = Rc::new(Cell::new(-1i64));
+        let lb = Self {
+            window: window.clone(),
+            frame_box: frame_box.clone(),
+            canvas,
+            meta_lbl,
+            hint_lbl,
+            item_id,
+            state,
+            callbacks,
+        };
+
+        // Click anywhere outside the centered frame exits right back to ClipFloat!
+        {
+            let lb_c = lb.clone();
+            let fb_hit = frame_box.clone();
+            window.connect_button_press_event(move |_, ev| {
+                if ev.button() == 1 {
+                    let (x, y) = ev.position();
+                    let a = fb_hit.allocation();
+                    let inside = x >= a.x() as f64
+                        && x <= (a.x() + a.width()) as f64
+                        && y >= a.y() as f64
+                        && y <= (a.y() + a.height()) as f64;
+                    if !inside {
+                        lb_c.close();
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Escape exits back to ClipFloat; Enter pastes the image
+        {
+            let lb_k = lb.clone();
+            window.connect_key_press_event(move |_, ev| {
+                let kv = ev.keyval();
+                if kv == gdk::keys::constants::Escape {
+                    lb_k.close();
+                    return glib::Propagation::Stop;
+                }
+                if kv == gdk::keys::constants::Return || kv == gdk::keys::constants::KP_Enter {
+                    let id = lb_k.item_id.get();
+                    if id > 0 {
+                        lb_k.close_silent();
+                        (lb_k.callbacks.on_paste)(id);
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Action buttons
+        {
+            let lb_b = lb.clone();
+            close_btn.connect_clicked(move |_| lb_b.close());
+        }
+        {
+            let lb_b = lb.clone();
+            p_btn.connect_clicked(move |_| {
+                let id = lb_b.item_id.get();
+                if id > 0 {
+                    lb_b.close_silent();
+                    (lb_b.callbacks.on_paste)(id);
+                }
+            });
+        }
+        {
+            let lb_b = lb.clone();
+            c_btn.connect_clicked(move |_| {
+                let id = lb_b.item_id.get();
+                if id > 0 {
+                    (lb_b.callbacks.on_copy)(id);
+                    lb_b.hint_lbl.set_text("Copied to clipboard! Click outside or press Esc to return");
+                }
+            });
+        }
+        {
+            let lb_b = lb.clone();
+            s_btn.connect_clicked(move |_| {
+                let id = lb_b.item_id.get();
+                if id > 0 {
+                    lb_b.close_silent();
+                    (lb_b.callbacks.on_save)(id);
+                }
+            });
+        }
+
+        lb
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.window.is_visible()
+    }
+
+    pub fn frame_size(&self) -> (i32, i32) {
+        let st = self.state.borrow();
+        (st.frame_w, st.frame_h)
+    }
+
+    pub fn frame_allocation(&self) -> gtk::Allocation {
+        self.frame_box.allocation()
+    }
+
+    pub fn shown_elapsed_secs(&self) -> f64 {
+        self.state.borrow().shown_at.elapsed().as_secs_f64()
+    }
+
+    pub fn open(
+        &self,
+        item: &ClipboardItem,
+        blob_path: Option<&Path>,
+        mon_rect: (i32, i32, i32, i32),
+        animate: bool,
+    ) -> bool {
+        let pb = blob_path
+            .and_then(|p| if p.is_file() { Pixbuf::from_file(p).ok() } else { None });
+        let Some(pb) = pb else {
+            return false;
+        };
+
+        let (mx, my, mw, mh) = (
+            mon_rect.0,
+            mon_rect.1,
+            mon_rect.2.max(640),
+            mon_rect.3.max(480),
+        );
+        let max_fw = ((mw as f64) * 0.75).round().max(480.0) as i32;
+        let max_fh = ((mh as f64) * 0.75).round().max(380.0) as i32;
+
+        let iw = pb.width().max(1) as f64;
+        let ih = pb.height().max(1) as f64;
+        let avail_w = (max_fw - 28).max(200) as f64;
+        let avail_h = (max_fh - 82).max(160) as f64;
+        let scale = (avail_w / iw).min(avail_h / ih).min(2.5);
+        let disp_w = (iw * scale).round() as i32;
+        let disp_h = (ih * scale).round() as i32;
+        let fw = (disp_w + 28).clamp(520.min(max_fw), max_fw);
+        let fh = (disp_h + 82).clamp(340.min(max_fh), max_fh);
+
+        self.item_id.set(item.id);
+        self.meta_lbl.set_text(&format!(
+            "{} × {} px  ·  {}",
+            item.image_width,
+            item.image_height,
+            format_size(item.size_bytes)
+        ));
+        self.hint_lbl
+            .set_text("Click outside frame or press Esc to return");
+
+        let gen = {
+            let mut st = self.state.borrow_mut();
+            st.pixbuf = Some(pb);
+            st.scaled = None;
+            st.scaled_key = (0, 0);
+            st.frame_w = fw;
+            st.frame_h = fh;
+            st.shown_at = Instant::now();
+            st.fade_gen = st.fade_gen.wrapping_add(1);
+            st.fade_gen
+        };
+
+        self.frame_box.set_size_request(fw, fh);
+        self.window.set_size_request(mw, mh);
+        self.window.set_default_size(mw, mh);
+        self.window.resize(mw, mh);
+        self.window.move_(mx, my);
+        self.window.set_opacity(if animate { 0.0 } else { 1.0 });
+        self.window.show_all();
+        self.window.resize(mw, mh);
+        self.window.move_(mx, my);
+        self.canvas.queue_draw();
+        self.window.queue_draw();
+
+        if animate {
+            let win_fade = self.window.clone();
+            let st_fade = Rc::clone(&self.state);
+            let start = Instant::now();
+            glib::timeout_add_local(Duration::from_millis(16), move || {
+                if !win_fade.is_visible() || st_fade.borrow().fade_gen != gen {
+                    return glib::ControlFlow::Break;
+                }
+                let t = (start.elapsed().as_secs_f64() * 1000.0 / 110.0).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                win_fade.set_opacity(eased);
+                if t >= 1.0 {
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+        }
+        true
+    }
+
+    pub fn close_silent(&self) {
+        self.item_id.set(-1);
+        {
+            let mut st = self.state.borrow_mut();
+            st.fade_gen = st.fade_gen.wrapping_add(1);
+            st.pixbuf = None;
+            st.scaled = None;
+            st.scaled_key = (0, 0);
+        }
+        if self.window.is_visible() {
+            self.window.hide();
+        }
+    }
+
+    pub fn close(&self) {
+        let was_vis = self.window.is_visible();
+        self.close_silent();
+        if was_vis {
+            (self.callbacks.on_close)();
+        }
     }
 }

@@ -53,6 +53,20 @@ fn count_overlays(widget: &gtk::Widget) -> usize {
     n
 }
 
+fn count_widgets_with_class(widget: &gtk::Widget, class_name: &str) -> usize {
+    let mut n = if widget.style_context().has_class(class_name) {
+        1
+    } else {
+        0
+    };
+    if let Ok(container) = widget.clone().downcast::<gtk::Container>() {
+        for child in container.children() {
+            n += count_widgets_with_class(&child, class_name);
+        }
+    }
+    n
+}
+
 fn find_blocking_overlay_drawing_areas(gw: &gdk::Window, parent_pass: bool) -> usize {
     let mut bad = 0;
     let cur_pass = gw.is_pass_through();
@@ -106,7 +120,7 @@ fn test_gtk3_popup_interactive_and_overlay_free() {
             .write_to(&mut cur, image::ImageOutputFormat::Png)
             .unwrap();
     }
-    store.add_image(&png_bytes, 64, 48, &cfg, "eog").unwrap();
+    let img_item = store.add_image(&png_bytes, 64, 48, &cfg, "eog").unwrap();
     std::thread::sleep(Duration::from_millis(4));
 
     store.add_text("#60CDFF", &cfg, "code", "text/plain", None).unwrap();
@@ -153,7 +167,13 @@ fn test_gtk3_popup_interactive_and_overlay_free() {
     let cfg_rc = Rc::new(RefCell::new(cfg));
     let x11_rc = Rc::new(RefCell::new(X11Bridge::new()));
     let media = MediaLoader::new(50.0);
-    let popup = ClipFloatPopup::new(store.clone(), cfg_rc, x11_rc, media.clone(), cbs);
+    let popup = ClipFloatPopup::new(
+        store.clone(),
+        Rc::clone(&cfg_rc),
+        x11_rc,
+        media.clone(),
+        cbs,
+    );
 
     // Keep off-screen and non-focus-stealing during automated inspection
     popup.window.set_accept_focus(false);
@@ -244,7 +264,7 @@ fn test_gtk3_popup_interactive_and_overlay_free() {
     pump_gtk(60);
     assert_eq!(popup.visible_item_count(), 6);
 
-    // 7. ToggleSwitch direct-input widget & child popup focus guard
+    // 7. ToggleSwitch direct-input widget & child popup 100ms focus-handoff grace window
     let sw = ToggleSwitch::new(false);
     let toggled_val = Rc::new(Cell::new(false));
     let tv_c = Rc::clone(&toggled_val);
@@ -258,14 +278,67 @@ fn test_gtk3_popup_interactive_and_overlay_free() {
     popup.set_child_popup_open(true);
     assert!(popup.has_open_child_popup());
     popup.set_child_popup_open(false);
+    // Guard stays active briefly so closing Settings dropdowns never dismisses ClipFloat
+    assert!(popup.has_open_child_popup());
+    pump_gtk(140);
     assert!(!popup.has_open_child_popup());
 
-    // 8. Privacy Curtain preview + dismiss cleanup
+    // 8. Redundant standalone img-eye-btn must be completely removed from image cards
+    assert_eq!(
+        count_widgets_with_class(popup.window.upcast_ref::<gtk::Widget>(), "img-eye-btn"),
+        0,
+        "Redundant img-eye-btn should not exist on image cards!"
+    );
+
+    // 9. Inline Image Preview -> Click-to-Expand centered 75% screen Lightbox
+    popup.open_image_preview_for_preview(img_item.id);
+    pump_gtk(30);
+    assert_eq!(popup.current_page_name(), "img_preview");
+    assert!(!popup.is_image_lightbox_visible());
+
+    assert!(popup.open_image_lightbox_for_preview(img_item.id, Some((0, 0, 1280, 720))));
+    // Keep off-screen/transparent during automated test so it never flashes on user desktop
+    let lb_win = popup.image_lightbox_window();
+    lb_win.set_opacity(0.0);
+    lb_win.move_(-5000, -5000);
+    pump_gtk(120);
+    assert!(popup.is_image_lightbox_visible());
+    assert!(
+        popup.has_open_child_popup(),
+        "modal_open must guard ClipFloat while ImageLightbox is open"
+    );
+    let (fw, fh) = popup.image_lightbox_frame_size();
+    assert!(fw >= 500 && fw <= (1280.0 * 0.75) as i32 + 2);
+    assert!(fh >= 340 && fh <= (720.0 * 0.75) as i32 + 2);
+    assert_eq!(
+        (lb_win.allocated_width(), lb_win.allocated_height()),
+        (1280, 720),
+        "ImageLightbox window must allocate full monitor rect (1280x720)!"
+    );
+
+    popup.close_image_lightbox();
+    pump_gtk(30);
+    assert!(!popup.is_image_lightbox_visible());
+    // Refocus grace window holds modal_open briefly so Mutter focus handoff cannot dismiss ClipFloat
+    assert!(popup.has_open_child_popup());
+    assert!(popup.is_visible(), "Closing lightbox must return to ClipFloat, not dismiss it!");
+    pump_gtk(150);
+    assert!(!popup.has_open_child_popup());
+    assert!(popup.is_visible(), "ClipFloat must stay open after lightbox refocus settles!");
+    assert_eq!(popup.current_page_name(), "img_preview");
+
+    // 10. Verify default anti_screenshot is OFF and Panel Opacity applies cleanly
+    assert!(!cfg_rc.borrow().anti_screenshot);
+    popup.window.set_opacity(0.82);
+    assert!((popup.window_opacity() - 0.82).abs() < 0.02);
+
+    // 11. Privacy Curtain preview + dismiss cleanup
     popup.show_privacy_curtain_for_preview();
     assert!(popup.is_privacy_curtain_visible());
     popup.dismiss();
     assert!(!popup.is_visible());
     assert!(!popup.is_privacy_curtain_visible());
+    assert!(!popup.is_image_lightbox_visible());
 
     media.shutdown();
     popup.window.close();
