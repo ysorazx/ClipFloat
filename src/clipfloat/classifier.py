@@ -21,8 +21,92 @@ HSL_COLOR_RE = re.compile(
     r"^hsla?\(\s*(\d{1,3})(?:deg)?\s*,\s*(\d{1,3})%\s*,\s*(\d{1,3})%(?:\s*,\s*([01](?:\.\d+)?|\.\d+))?\s*\)$",
     re.IGNORECASE,
 )
-URL_RE = re.compile(r"^(?:https?|ftp)://\S+$", re.IGNORECASE)
-FILE_URI_RE = re.compile(r"^file:///\S+$", re.IGNORECASE)
+URL_RE = re.compile(r"^(?:https?|ftp|ssh)://\S+$", re.IGNORECASE)
+SSH_SCP_URL_RE = re.compile(
+    r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+(?:\.[A-Za-z]{2,}|\d+):[^\s]+$"
+)
+FILE_URI_RE = re.compile(r"^file:///[^\r\n]+$", re.IGNORECASE)
+
+IMAGE_FILE_EXTENSIONS = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".ico",
+        ".jfif",
+        ".pbm",
+        ".pgm",
+        ".ppm",
+        ".xbm",
+        ".xpm",
+        ".avif",
+        ".heic",
+        ".heif",
+    }
+)
+
+FILE_MANAGER_APP_TOKENS = (
+    "nautilus",
+    "dolphin",
+    "thunar",
+    "nemo",
+    "pcmanfm",
+    "caja",
+    "spacefm",
+    "krusader",
+    "doublecmd",
+    "konqueror",
+    "ranger",
+    "yazi",
+)
+
+MEDIA_VIEWER_APP_TOKENS = (
+    "eog",
+    "loupe",
+    "gwenview",
+    "ristretto",
+    "nomacs",
+    "feh",
+    "sxiv",
+    "nsxiv",
+    "qimgv",
+    "viewnior",
+    "xviewer",
+    "eom",
+    "shotwell",
+    "gthumb",
+    "geeqie",
+    "mirage",
+    "pix",
+    "imv",
+    "swayimg",
+    "phototonic",
+    "lximage",
+    "qview",
+    "digikam",
+    "oculante",
+    "koko",
+    "gimp",
+    "krita",
+    "inkscape",
+    "darktable",
+    "rawtherapee",
+    "vlc",
+    "mpv",
+    "totem",
+    "celluloid",
+    "haruna",
+    "smplayer",
+    "image-viewer",
+    "eye-of",
+    "nautiluspreviewer",
+    "sushi",
+)
 
 CODE_PATTERNS = [
     re.compile(r"^\s*(?:#include|import\s+\w|from\s+\w+\s+import|def\s+\w+\(|class\s+\w+|fn\s+\w+|func\s+\w+|public\s+|private\s+|const\s+\w+\s*=|let\s+\w+\s*=|var\s+\w+\s*=|export\s+|SELECT\s+.+\s+FROM\s+)", re.MULTILINE),
@@ -83,11 +167,105 @@ _EXPLICIT_SECRET_PATTERNS = (
 _HEX_OR_UUID_RE = re.compile(r"^[0-9a-fA-F-]+$")
 _SIMPLE_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 _VERSION_RE = re.compile(r"^v?\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$")
+_DOMAIN_OR_HOST_PATH_RE = re.compile(
+    r"^(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d{1,5})?(?:/\S*)?$"
+)
+_DOCKER_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]{1,64}$")
+_ISO_DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$",
+    re.IGNORECASE,
+)
+_REPO_OR_RELPATH_RE = re.compile(
+    r"^(?:@[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._+-]+)?|"
+    r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:\.[A-Za-z0-9]{1,8}|:[A-Za-z0-9._-]+)?)$"
+)
+_KNOWN_BENIGN_EXTS = (
+    ".git",
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".c",
+    ".h",
+    ".cpp",
+    ".hpp",
+    ".rs",
+    ".go",
+    ".java",
+    ".md",
+    ".txt",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".sh",
+    ".zsh",
+    ".bash",
+    ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".svg",
+    ".bmp",
+    ".zip",
+    ".tar",
+    ".gz",
+    ".xz",
+    ".html",
+    ".css",
+    ".sql",
+    ".db",
+    ".log",
+    ".csv",
+)
 
 
 def is_browser_app(source_app: str) -> bool:
     low = (source_app or "").lower()
     return any(tok in low for tok in BROWSER_APP_TOKENS)
+
+
+def is_file_manager_app(source_app: str) -> bool:
+    low = (source_app or "").lower()
+    return any(tok in low for tok in FILE_MANAGER_APP_TOKENS)
+
+
+def is_media_viewer_app(source_app: str) -> bool:
+    low = (source_app or "").lower()
+    return any(tok in low for tok in MEDIA_VIEWER_APP_TOKENS)
+
+
+def is_image_file_path(path: str) -> bool:
+    if not path:
+        return False
+    _, ext = os.path.splitext(path.strip())
+    return ext.lower() in IMAGE_FILE_EXTENSIONS
+
+
+def git_ssh_to_https_url(text: str) -> str:
+    """Convert SCP-style Git SSH URL (git@github.com:user/repo.git) to browsable HTTPS URL."""
+    s = (text or "").strip()
+    if SSH_SCP_URL_RE.match(s):
+        user_host, repo_path = s.split(":", 1)
+        host = user_host.split("@", 1)[1]
+        repo_path = repo_path.lstrip("/")
+        if repo_path.endswith(".git"):
+            repo_path = repo_path[:-4]
+        return f"https://{host}/{repo_path}"
+    if s.lower().startswith("ssh://"):
+        parsed = urllib.parse.urlparse(s)
+        if parsed.hostname:
+            repo_path = parsed.path.lstrip("/")
+            if repo_path.endswith(".git"):
+                repo_path = repo_path[:-4]
+            return f"https://{parsed.hostname}/{repo_path}"
+    return s
 
 
 def is_sensitive_window_title(title: str) -> bool:
@@ -120,11 +298,29 @@ def looks_like_password_or_secret(text: str, from_browser: bool = False) -> bool
     if len(s) < 8 or len(s) > 64 or any(ch.isspace() for ch in s):
         return False
 
-    # Exclude common benign structured tokens
+    # Exclude common benign structured tokens (URLs, SSH/Git SCP URLs, paths, domains, Docker tags, dates)
     if "://" in s or s.startswith(("/", "~/", "./", "../")) or parse_color_hex(s) is not None:
         return False
-    if _HEX_OR_UUID_RE.match(s) or _SIMPLE_EMAIL_RE.match(s) or _VERSION_RE.match(s):
+    if (
+        _HEX_OR_UUID_RE.match(s)
+        or _SIMPLE_EMAIL_RE.match(s)
+        or _VERSION_RE.match(s)
+        or SSH_SCP_URL_RE.match(s)
+        or _DOMAIN_OR_HOST_PATH_RE.match(s)
+        or _DOCKER_TAG_RE.match(s)
+        or _ISO_DATETIME_RE.match(s)
+    ):
         return False
+    if _REPO_OR_RELPATH_RE.match(s):
+        low = s.lower()
+        if low.endswith(_KNOWN_BENIGN_EXTS) or s.startswith("@"):
+            return False
+        # Exclude owner/repo or remote/branch unless segments show random digit-scattering
+        seg_transitions = sum(
+            1 for a, b in zip(s, s[1:]) if a.isdigit() != b.isdigit()
+        )
+        if seg_transitions <= 2:
+            return False
     if any(tok in s for tok in ("()", "[]", "{}", "->", "=>", "::", "==", "!=", ";")):
         return False
     # Exclude normal file paths / filenames with extensions like report_2026.pdf
@@ -204,7 +400,7 @@ def classify_text(text: str) -> str:
 
     lines = stripped.splitlines()
     if len(lines) == 1:
-        if URL_RE.match(stripped):
+        if URL_RE.match(stripped) or SSH_SCP_URL_RE.match(stripped):
             return "url"
         if FILE_URI_RE.match(stripped):
             return "file"

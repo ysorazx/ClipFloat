@@ -335,6 +335,8 @@ class MediaLoader(QObject):
         )
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="clipfloat-media")
         self._lock = threading.Lock()
+        self._prune_lock = threading.Lock()
+        self._stopped = threading.Event()
         self._inflight_emoji: Set[str] = set()
         self._inflight_gif: Set[str] = set()
         self._prune_gif_cache()
@@ -354,6 +356,7 @@ class MediaLoader(QObject):
             return 0
 
     def shutdown(self) -> None:
+        self._stopped.set()
         try:
             self._pool.shutdown(wait=False, cancel_futures=True)
         except Exception:
@@ -381,14 +384,17 @@ class MediaLoader(QObject):
         cp = emoji_to_twemoji_codepoint(emoji)
         dest = self._emoji_dir / f"{cp}.png"
         try:
+            if self._stopped.is_set():
+                return
             data = _http_get_bytes(
                 TWEMOJI_CDN.format(cp=cp), timeout=6.0, max_bytes=512 * 1024
             )
             if data and data.startswith(b"\x89PNG"):
-                tmp = dest.with_suffix(".tmp")
+                tmp = dest.with_suffix(f".{threading.get_ident()}.tmp")
                 tmp.write_bytes(data)
                 tmp.replace(dest)
-                self.emoji_ready.emit(emoji, str(dest))
+                if not self._stopped.is_set():
+                    self.emoji_ready.emit(emoji, str(dest))
         except Exception:
             pass
         finally:
@@ -404,8 +410,11 @@ class MediaLoader(QObject):
     def get_cached_gif_path(self, url: str) -> Optional[Path]:
         if not url:
             return None
-        if url.startswith(("file://", "/")):
-            p = Path(url.replace("file://", "", 1))
+        if url.startswith("file://"):
+            p = Path(urllib.parse.unquote(urllib.parse.urlparse(url).path))
+            return p if p.is_file() else None
+        if url.startswith("/"):
+            p = Path(url)
             return p if p.is_file() else None
         p = self._gif_cache_path(url)
         if p.is_file() and p.stat().st_size > 100:
@@ -420,7 +429,7 @@ class MediaLoader(QObject):
         cached = self.get_cached_gif_path(url)
         if cached:
             return cached
-        if not url.startswith(("http://", "https://")):
+        if self._stopped.is_set() or not url.startswith(("http://", "https://")):
             return None
         with self._lock:
             if url in self._inflight_gif:
@@ -432,12 +441,15 @@ class MediaLoader(QObject):
     def _download_gif(self, url: str) -> None:
         dest = self._gif_cache_path(url)
         try:
+            if self._stopped.is_set():
+                return
             data = _http_get_bytes(url, timeout=9.0, max_bytes=10 * 1024 * 1024)
             if data and len(data) > 100:
-                tmp = dest.with_suffix(".tmp")
+                tmp = dest.with_suffix(f".{threading.get_ident()}.tmp")
                 tmp.write_bytes(data)
                 tmp.replace(dest)
-                self.gif_file_ready.emit(url, str(dest))
+                if not self._stopped.is_set():
+                    self.gif_file_ready.emit(url, str(dest))
                 self._prune_gif_cache()
         except Exception:
             pass
@@ -446,21 +458,44 @@ class MediaLoader(QObject):
                 self._inflight_gif.discard(url)
 
     def _prune_gif_cache(self) -> None:
-        try:
-            files = [p for p in self._gif_dir.iterdir() if p.is_file() and p.suffix == ".gif"]
-            total = sum(p.stat().st_size for p in files)
-            if total <= self._max_gif_cache_bytes:
-                return
-            files.sort(key=lambda p: p.stat().st_mtime)
-            target_bytes = int(self._max_gif_cache_bytes * 0.85)
-            for p in files:
-                if total <= target_bytes:
-                    break
-                sz = p.stat().st_size
-                p.unlink(missing_ok=True)
-                total -= sz
-        except OSError:
-            pass
+        with self._prune_lock:
+            try:
+                files = []
+                for p in self._gif_dir.iterdir():
+                    if not p.is_file():
+                        continue
+                    if p.suffix == ".tmp":
+                        try:
+                            if (os.path.getmtime(p) + 60) < os.path.getmtime(self._gif_dir):
+                                p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        continue
+                    if p.suffix == ".gif":
+                        files.append(p)
+                total = 0
+                stats = []
+                for p in files:
+                    try:
+                        st = p.stat()
+                        total += st.st_size
+                        stats.append((st.st_mtime, st.st_size, p))
+                    except OSError:
+                        continue
+                if total <= self._max_gif_cache_bytes:
+                    return
+                stats.sort(key=lambda item: item[0])
+                target_bytes = int(self._max_gif_cache_bytes * 0.85)
+                for _mtime, sz, p in stats:
+                    if total <= target_bytes:
+                        break
+                    try:
+                        p.unlink(missing_ok=True)
+                        total -= sz
+                    except OSError:
+                        pass
+            except OSError:
+                pass
 
     def request_gif_search(
         self,
@@ -472,6 +507,8 @@ class MediaLoader(QObject):
         cursor: str = "",
         limit: int = 10,
     ) -> None:
+        if self._stopped.is_set():
+            return
         self._pool.submit(
             self._run_gif_search, request_id, provider, api_key, query, page, cursor, limit
         )
@@ -486,9 +523,12 @@ class MediaLoader(QObject):
         cursor: str,
         limit: int,
     ) -> None:
+        if self._stopped.is_set():
+            return
         results, next_cursor, has_more, err = search_remote_gifs(
             provider, api_key, query, limit=limit, page=page, cursor=cursor
         )
-        self.gif_search_page_ready.emit(
-            request_id, page, results, next_cursor, has_more, err or ""
-        )
+        if not self._stopped.is_set():
+            self.gif_search_page_ready.emit(
+                request_id, page, results, next_cursor, has_more, err or ""
+            )

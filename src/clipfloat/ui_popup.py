@@ -605,6 +605,11 @@ class ClipFloatPopup(QWidget):
         self._curtain_leave_timer.setSingleShot(True)
         self._curtain_leave_timer.timeout.connect(self._on_pinned_leave_timeout)
 
+        # Gentle 40ms debounce for clipboard search typing (instant when cleared)
+        self._clip_search_timer = QTimer(self)
+        self._clip_search_timer.setSingleShot(True)
+        self._clip_search_timer.timeout.connect(self.refresh_list)
+
         self._shield_tick = 0
         self._shield_revealed_tool = ""
         self._shield_timer = QTimer(self)
@@ -1129,8 +1134,15 @@ class ClipFloatPopup(QWidget):
         if tool:
             self._shield_revealed_tool = tool
 
+    def _has_open_child_popup(self) -> bool:
+        return (
+            self._modal_open
+            or QApplication.activePopupWidget() is not None
+            or QApplication.activeModalWidget() is not None
+        )
+
     def _on_pinned_leave_timeout(self) -> None:
-        if self.keep_open and self.isVisible() and not self._modal_open and not self.underMouse():
+        if self.keep_open and self.isVisible() and not self._has_open_child_popup() and not self.underMouse():
             self._show_privacy_curtain("Hover or click to reveal clipboard content", animate=True)
 
     def _sync_anti_screenshot_guard(self, on_open: bool = False) -> None:
@@ -1179,6 +1191,7 @@ class ClipFloatPopup(QWidget):
     def hideEvent(self, event) -> None:
         self._shield_timer.stop()
         self._curtain_leave_timer.stop()
+        self._clip_search_timer.stop()
         if hasattr(self, "_privacy_curtain"):
             self._privacy_curtain.fade_out(animate=False)
         self._gif_tab.set_animations_active(False)
@@ -1265,6 +1278,8 @@ class ClipFloatPopup(QWidget):
                 child = self._cards_lay.takeAt(0)
                 w = child.widget()
                 if w is not None:
+                    if isinstance(w, ClipboardCard):
+                        w.cleanup()
                     w.setParent(None)
                     w.deleteLater()
             self._card_widgets.clear()
@@ -1363,7 +1378,11 @@ class ClipFloatPopup(QWidget):
     def _on_search_changed(self, text: str) -> None:
         if self._active_master_tab == self.TAB_CLIPBOARD:
             self._highlighted_idx = 0
-            self.refresh_list()
+            if not text.strip():
+                self._clip_search_timer.stop()
+                self.refresh_list()
+            else:
+                self._clip_search_timer.start(40)
         elif self._active_master_tab == self.TAB_EMOJI:
             self._emoji_tab.set_query(text)
         elif self._active_master_tab == self.TAB_GIF:
@@ -1564,7 +1583,11 @@ class ClipFloatPopup(QWidget):
         if not new_text.strip():
             self.show_toast("Snippet cannot be empty")
             return
-        self.store.update_text(item_id, new_text)
+        max_b = int(self.config.max_item_size_mb * 1024 * 1024)
+        updated = self.store.update_text(item_id, new_text, max_bytes=max_b)
+        if updated is None:
+            self.show_toast(f"Too large (max {self.config.max_item_size_mb:g} MB)")
+            return
         self._show_main_page()
         self.refresh_list()
         if paste_after:
@@ -1958,13 +1981,13 @@ class ClipFloatPopup(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
-        if self.keep_open and self.isVisible() and not self._modal_open:
+        if self.keep_open and self.isVisible() and not self._has_open_child_popup():
             self._curtain_leave_timer.start(150)
         super().leaveEvent(event)
 
     def changeEvent(self, event) -> None:
         if event.type() == QEvent.ActivationChange:
-            if not self.isActiveWindow() and self.isVisible() and not self._modal_open:
+            if not self.isActiveWindow() and self.isVisible() and not self._has_open_child_popup():
                 # When Keep-on-Top is enabled, NEVER close the popup; smoothly cover if unhovered!
                 if self.keep_open:
                     if not self.underMouse():

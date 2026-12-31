@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import hashlib
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -51,13 +52,26 @@ def _is_alive(widget: Optional[QWidget]) -> bool:
 
 
 class _HoverTileButton(QPushButton):
-    """Cycle-free QPushButton that emits a hover hint without binding lambdas to itself."""
+    """Cycle-free QPushButton that emits hover hints & picked values without lambda closures."""
 
     hovered = pyqtSignal(str)
+    picked = pyqtSignal(str)
 
-    def __init__(self, hint: str = "", text: str = "", parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        hint: str = "",
+        text: str = "",
+        value: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(text, parent)
         self._hint = hint
+        self._value = value
+        self.clicked.connect(self._emit_picked)
+
+    def _emit_picked(self) -> None:
+        if self._value:
+            self.picked.emit(self._value)
 
     def enterEvent(self, event) -> None:
         if self._hint:
@@ -158,10 +172,17 @@ class HorizontalPillBar(QWidget):
         QTimer.singleShot(0, self._update_arrows)
 
     def ensure_widget_visible(self, w: QWidget) -> None:
-        if _is_alive(w):
+        if _is_alive(self) and _is_alive(w):
             self._scroll.ensureWidgetVisible(w, 36, 0)
             self._update_arrows()
-            QTimer.singleShot(0, lambda: self._scroll.ensureWidgetVisible(w, 36, 0) if _is_alive(w) else None)
+            QTimer.singleShot(
+                0,
+                lambda: (
+                    self._scroll.ensureWidgetVisible(w, 36, 0)
+                    if (_is_alive(self) and _is_alive(w))
+                    else None
+                ),
+            )
 
     def _scroll_by(self, delta: int) -> None:
         bar = self._scroll.horizontalScrollBar()
@@ -369,7 +390,7 @@ class EmojiTab(QWidget):
         try:
             for idx in range(start, end):
                 emoji, kw = self._pending_items[idx]
-                btn = _HoverTileButton(hint=kw)
+                btn = _HoverTileButton(hint=kw, value=emoji)
                 btn.setObjectName("EmojiTile")
                 btn.setFixedSize(42, 44)
                 btn.setCursor(Qt.PointingHandCursor)
@@ -383,7 +404,7 @@ class EmojiTab(QWidget):
                 else:
                     btn.setText(nice_name[:3])
 
-                btn.clicked.connect(lambda _c, em=emoji: self._on_pick(em))
+                btn.picked.connect(self._on_pick)
                 btn.hovered.connect(self.hover_hint.emit)
                 self._tile_map[emoji] = btn
                 self._tile_list.append(btn)
@@ -480,6 +501,8 @@ class _ModernGifTile(QWidget):
         self._kb_focused = False
         self._star_hovered = False
         self._movie: Optional[QMovie] = None
+        self._gif_path: str = ""
+        self._still_pix: Optional[QPixmap] = None
         self._active = False
 
         self.setCursor(Qt.PointingHandCursor)
@@ -494,23 +517,44 @@ class _ModernGifTile(QWidget):
     def _star_rect(self) -> QRectF:
         return QRectF(self.width() - 31.0, 7.0, 24.0, 24.0)
 
+    def _ensure_movie(self) -> None:
+        if self._movie is not None or not self._gif_path or not _is_alive(self):
+            return
+        movie = QMovie(self._gif_path, parent=self)
+        if not movie.isValid():
+            movie.deleteLater()
+            return
+        # CacheNone avoids decoding every frame into ARGB RAM (~50x-100x lower memory!)
+        movie.setCacheMode(QMovie.CacheNone)
+        movie.frameChanged.connect(self._on_frame)
+        self._movie = movie
+
     def set_gif_file(self, path: str) -> None:
         if not _is_alive(self):
             return
+        self._gif_path = path
         self.destroy_movie()
         movie = QMovie(path, parent=self)
         if not movie.isValid():
             movie.deleteLater()
             self.update()
             return
-        # CacheNone avoids decoding every frame into ARGB RAM (~50x-100x lower memory!)
         movie.setCacheMode(QMovie.CacheNone)
-        movie.frameChanged.connect(self._on_frame)
-        self._movie = movie
+        movie.jumpToFrame(0)
+        first = movie.currentPixmap()
+        if not first.isNull():
+            self._still_pix = first.scaled(
+                220, 140, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+            )
         if self._active:
+            movie.frameChanged.connect(self._on_frame)
+            self._movie = movie
             movie.start()
         else:
-            movie.jumpToFrame(0)
+            # Close QMovie FD immediately when inactive/offscreen (zero idle FD leaks!)
+            movie.stop()
+            movie.setFileName("")
+            movie.deleteLater()
         self.update()
 
     def _on_frame(self) -> None:
@@ -519,14 +563,13 @@ class _ModernGifTile(QWidget):
 
     def set_playing(self, playing: bool) -> None:
         self._active = playing
-        if not self._movie:
-            return
         if playing:
-            if self._movie.state() != QMovie.Running:
+            self._ensure_movie()
+            if self._movie and self._movie.state() != QMovie.Running:
                 self._movie.start()
         else:
-            if self._movie.state() == QMovie.Running:
-                self._movie.setPaused(True)
+            # Fully destroy QMovie when offscreen/hidden so file descriptors aren't held open
+            self.destroy_movie()
 
     def stop_movie(self) -> None:
         self.set_playing(False)
@@ -595,7 +638,7 @@ class _ModernGifTile(QWidget):
 
         p.fillRect(rect, QColor("#252629"))
 
-        pix = self._movie.currentPixmap() if self._movie else QPixmap()
+        pix = self._movie.currentPixmap() if self._movie else (self._still_pix or QPixmap())
         if not pix.isNull():
             scaled = pix.scaled(
                 self.width(),
@@ -895,7 +938,7 @@ class GifTab(QWidget):
             return
         title = self._add_title.text().strip() or "Custom GIF"
         entry = GifEntry(
-            id=f"fav-{hash(url)}",
+            id=f"fav-{hashlib.sha1(url.encode('utf-8')).hexdigest()[:12]}",
             title=title[:32],
             preview_url=url,
             full_url=url,
@@ -1388,13 +1431,13 @@ class KaomojiTab(QWidget):
             else:
                 h = 40
 
-            btn = _HoverTileButton(hint=kw, text=art)
+            btn = _HoverTileButton(hint=kw, text=art, value=art)
             btn.setObjectName("AsciiArtTile" if is_multiline else "KaomojiTile")
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.setToolTip(kw)
-            btn.clicked.connect(lambda _c, text=art: self._on_pick(text))
+            btn.picked.connect(self._on_pick)
             btn.hovered.connect(self.hover_hint.emit)
             self._rendered_items.append((art, kw, btn))
 
@@ -1606,13 +1649,13 @@ class SymbolsTab(QWidget):
             return
 
         for idx, (sym, name) in enumerate(items):
-            btn = _HoverTileButton(hint=name.title(), text=sym)
+            btn = _HoverTileButton(hint=name.title(), text=sym, value=sym)
             btn.setObjectName("SymbolTile")
             btn.setFixedSize(48, 50)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.setToolTip(name.title())
-            btn.clicked.connect(lambda _c, ch=sym: self._on_pick(ch))
+            btn.picked.connect(self._on_pick)
             btn.hovered.connect(self.hover_hint.emit)
             self._rendered_syms.append((sym, name, btn))
             grid.addWidget(btn, idx // cols, idx % cols)

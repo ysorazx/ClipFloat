@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from PyQt5.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QUrl, pyqtSignal
+from PyQt5.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
     QDesktopServices,
@@ -561,6 +561,12 @@ class SettingsDrawer(QFrame):
         self._pin_preset_btns: dict[int, QPushButton] = {}
         self._pending_remote_sha = ""
         self._update_busy = False
+        self._opacity_save_timer = QTimer(self)
+        self._opacity_save_timer.setSingleShot(True)
+        self._opacity_save_timer.timeout.connect(self.config.save)
+        self._limit_commit_timer = QTimer(self)
+        self._limit_commit_timer.setSingleShot(True)
+        self._limit_commit_timer.timeout.connect(self._commit_limit_change)
         self._update_check_done.connect(self._on_update_check_done)
         self._update_apply_done.connect(self._on_update_apply_done)
         self._build_ui()
@@ -601,6 +607,7 @@ class SettingsDrawer(QFrame):
         self._limit_slider = _ScrollSafeSlider(Qt.Horizontal)
         self._limit_slider.setRange(5, 500)
         self._limit_slider.valueChanged.connect(self._on_limit_slider_changed)
+        self._limit_slider.sliderReleased.connect(self._commit_limit_change)
         limit_row.addWidget(self._limit_slider, 1)
 
         self._limit_spin = _ScrollSafeSpinBox()
@@ -632,6 +639,7 @@ class SettingsDrawer(QFrame):
         self._pin_slider = _ScrollSafeSlider(Qt.Horizontal)
         self._pin_slider.setRange(1, 100)
         self._pin_slider.valueChanged.connect(self._on_pin_slider_changed)
+        self._pin_slider.sliderReleased.connect(self._commit_limit_change)
         pin_row.addWidget(self._pin_slider, 1)
 
         self._pin_spin = _ScrollSafeSpinBox()
@@ -1137,14 +1145,20 @@ class SettingsDrawer(QFrame):
         self.config.save()
         self.config_updated.emit()
 
+    def _commit_limit_change(self) -> None:
+        self._limit_commit_timer.stop()
+        self.config.save()
+        self.config_updated.emit()
+
     def _on_pin_slider_changed(self, val: int) -> None:
         self._pin_spin.blockSignals(True)
         self._pin_spin.setValue(val)
         self._pin_spin.blockSignals(False)
         self.config.max_pinned = val
         self._sync_pin_preset_chips()
-        self.config.save()
-        self.config_updated.emit()
+        # Avoid destructive pruning mid-drag; commit immediately on sliderReleased or 260ms after keystep
+        if not self._pin_slider.isSliderDown():
+            self._limit_commit_timer.start(260)
 
     def _on_pin_spin_changed(self, val: int) -> None:
         self._pin_slider.blockSignals(True)
@@ -1156,6 +1170,7 @@ class SettingsDrawer(QFrame):
         self.config_updated.emit()
 
     def _apply_limit_preset(self, val: int) -> None:
+        self._limit_commit_timer.stop()
         self.config.max_history = val
         is_unlim = val == 0
         self._limit_slider.blockSignals(True)
@@ -1177,8 +1192,9 @@ class SettingsDrawer(QFrame):
         self._limit_spin.blockSignals(False)
         self.config.max_history = val
         self._sync_preset_chips()
-        self.config.save()
-        self.config_updated.emit()
+        # Avoid deleting items mid-drag while dragging across a lower value!
+        if not self._limit_slider.isSliderDown():
+            self._limit_commit_timer.start(260)
 
     def _on_limit_spin_changed(self, val: int) -> None:
         self._limit_slider.blockSignals(True)
@@ -1224,8 +1240,8 @@ class SettingsDrawer(QFrame):
         self._opacity_val_lbl.setText(f"{pct}%")
         val = pct / 100.0
         self.config.window_opacity = val
-        self.config.save()
         self.opacity_preview.emit(val)
+        self._opacity_save_timer.start(220)
 
     def _on_apply_hotkey(self) -> None:
         binding = str(self._hotkey_combo.currentData())
@@ -1408,10 +1424,14 @@ class _RoundedLightbox(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._pixmap: Optional[QPixmap] = None
+        self._scaled_cache: Optional[QPixmap] = None
+        self._scaled_key: tuple[int, int] = (0, 0)
         self._empty_text = ""
 
     def set_pixmap(self, pix: Optional[QPixmap], empty_text: str = "") -> None:
         self._pixmap = pix if (pix is not None and not pix.isNull()) else None
+        self._scaled_cache = None
+        self._scaled_key = (0, 0)
         self._empty_text = empty_text
         self.update()
 
@@ -1434,10 +1454,15 @@ class _RoundedLightbox(QWidget):
 
         avail_w = max(40, self.width() - 2)
         avail_h = max(40, self.height() - 6)
-        scaled = self._pixmap.scaled(
-            avail_w * 2, avail_h * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation
-        )
-        scaled.setDevicePixelRatio(2.0)
+        key = (avail_w, avail_h)
+        if self._scaled_cache is None or self._scaled_key != key:
+            scaled = self._pixmap.scaled(
+                avail_w * 2, avail_h * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+            scaled.setDevicePixelRatio(2.0)
+            self._scaled_cache = scaled
+            self._scaled_key = key
+        scaled = self._scaled_cache
         dw = scaled.width() / 2.0
         dh = scaled.height() / 2.0
         x = (self.width() - dw) / 2.0

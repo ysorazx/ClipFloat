@@ -33,6 +33,7 @@ from PyQt5.QtGui import (
     QCursor,
     QIcon,
     QImage,
+    QImageReader,
     QPainter,
     QPainterPath,
     QPen,
@@ -42,8 +43,12 @@ from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QAction, QApplication, QHBoxLayout, QLabel, QMenu, QSystemTrayIcon, QWidget
 
 from .classifier import (
+    FILE_URI_RE,
     format_dump_text,
     is_browser_app,
+    is_file_manager_app,
+    is_image_file_path,
+    is_media_viewer_app,
     is_sensitive_window_title,
     looks_like_password_or_secret,
 )
@@ -74,6 +79,155 @@ PASSWORD_MIME_HINTS = (
     "application/x-secret",
     "x-sensitive",
 )
+
+_RAW_IMAGE_MIMES = (
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/bmp",
+    "image/gif",
+    "image/tiff",
+)
+
+
+def encode_qimage_to_png_within_limit(
+    img: QImage, max_bytes: int
+) -> Optional[tuple[bytes, int, int]]:
+    """Encode QImage to PNG, smoothly downscaling oversized 4K photos so they fit max_bytes."""
+    if not isinstance(img, QImage) or img.isNull():
+        return None
+    cur = img
+    for _ in range(7):
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.WriteOnly)
+        ok = cur.save(buf, "PNG")
+        buf.close()
+        if not ok:
+            return None
+        raw = bytes(ba)
+        if not raw:
+            return None
+        if len(raw) <= max_bytes:
+            return raw, cur.width(), cur.height()
+        # Smoothly downscale oversized image (e.g. 4K JPEG re-encoded to PNG) to fit limit
+        if cur.width() <= 256 and cur.height() <= 256:
+            return None
+        new_w = max(256, int(cur.width() * 0.78))
+        new_h = max(256, int(cur.height() * 0.78))
+        cur = cur.scaled(new_w, new_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if cur.isNull():
+            return None
+    return None
+
+
+def load_image_file_as_png(
+    file_path: str, max_bytes: int
+) -> Optional[tuple[bytes, int, int]]:
+    """Safely decode a local image file (with EXIF auto-rotate & bomb guard) into PNG bytes."""
+    if not file_path or not os.path.isfile(file_path):
+        return None
+    try:
+        file_sz = os.path.getsize(file_path)
+    except OSError:
+        return None
+    if file_sz <= 0 or file_sz > max(50 * 1024 * 1024, max_bytes * 6):
+        return None
+    reader = QImageReader(file_path)
+    reader.setAutoTransform(True)
+    if not reader.canRead():
+        return None
+    sz = reader.size()
+    if sz.isValid():
+        # Guard against decompression bombs (>100 MP)
+        if sz.width() <= 0 or sz.height() <= 0 or (sz.width() * sz.height()) > 100_000_000:
+            return None
+    img = reader.read()
+    if img.isNull():
+        return None
+    return encode_qimage_to_png_within_limit(img, max_bytes)
+
+
+def extract_qimage_from_mime(clipboard: Optional[QClipboard], mime: QMimeData) -> Optional[QImage]:
+    """Extract a QImage from QMimeData, QClipboard, or raw image/* MIME targets."""
+    if mime.hasImage():
+        try:
+            data = mime.imageData()
+            if isinstance(data, QImage) and not data.isNull():
+                return data
+            if isinstance(data, QPixmap) and not data.isNull():
+                return data.toImage()
+        except Exception:
+            pass
+    if clipboard is not None:
+        try:
+            img = clipboard.image(QClipboard.Clipboard)
+            if isinstance(img, QImage) and not img.isNull():
+                return img
+        except Exception:
+            pass
+    avail = {f.lower(): f for f in mime.formats()}
+    for target in _RAW_IMAGE_MIMES:
+        orig = avail.get(target)
+        if not orig:
+            continue
+        raw = bytes(mime.data(orig))
+        if raw and len(raw) <= 50 * 1024 * 1024:
+            img = QImage.fromData(raw)
+            if not img.isNull():
+                return img
+    return None
+
+
+def resolve_image_capture(
+    mime: QMimeData,
+    local_files: List[str],
+    raw_stripped: str,
+    owner_class: str,
+) -> tuple[bool, Optional[str]]:
+    """Decide whether a clipboard snapshot should be stored as a screenshot-like IMAGE item.
+
+    Returns (capture_as_image, fallback_local_image_path).
+    Handles screenshots, browser 'Copy Image', and media viewers (eog, loupe, gwenview,
+    ristretto, feh, etc.) that export image/* alongside text/uri-list or text/uri-list alone.
+    """
+    formats_low = [f.lower() for f in mime.formats()]
+    has_img = mime.hasImage() or any(f in _RAW_IMAGE_MIMES for f in formats_low)
+    viewer = is_media_viewer_app(owner_class)
+    file_mgr = (not viewer) and is_file_manager_app(owner_class)
+
+    if has_img:
+        if len(local_files) > 1:
+            return False, None
+        if len(local_files) == 1:
+            if is_image_file_path(local_files[0]) or viewer:
+                return True, local_files[0]
+            return False, None
+        if not raw_stripped or viewer:
+            return True, None
+        if mime.hasHtml() and "<img" in mime.html().lower():
+            return True, None
+        if raw_stripped.startswith(("http://", "https://")) and any(
+            ext in raw_stripped.lower()
+            for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif")
+        ):
+            return True, None
+        if is_image_file_path(raw_stripped):
+            return True, (raw_stripped if os.path.isfile(raw_stripped) else None)
+        return False, None
+
+    # No image/* MIME target: check single local image file copied from a media viewer
+    if len(local_files) == 1 and os.path.isfile(local_files[0]) and is_image_file_path(local_files[0]):
+        if viewer or not file_mgr:
+            return True, local_files[0]
+
+    # Single file:/// URI in plain text from a media viewer
+    if not local_files and raw_stripped and "\n" not in raw_stripped and FILE_URI_RE.match(raw_stripped):
+        lf = QUrl(raw_stripped).toLocalFile()
+        if lf and os.path.isfile(lf) and is_image_file_path(lf) and (viewer or not file_mgr):
+            return True, lf
+
+    return False, None
 
 
 def send_ipc_command(cmd: str, timeout: float = 0.5) -> Optional[str]:
@@ -209,14 +363,20 @@ class ClipFloatDaemon(QObject):
         self.store.enforce_limits(self.config)
 
         self.paused = False
+        self._shutting_down = False
         self._ignore_until = 0.0
         self._last_internal_hash = ""
+        self._internal_hash_until = 0.0
+        self._my_clip_owner_win = 0
         self._last_owner_win = 0
         self._skip_persist_owner = 0
         self._prev_win = 0
         self._prev_class = ""
         self._last_activity_at = time.monotonic()
         self._paste_seq = 0
+        self._empty_restore_timer = QTimer(self)
+        self._empty_restore_timer.setSingleShot(True)
+        self._empty_restore_timer.timeout.connect(self._restore_if_still_empty)
 
         # Sequential FIFO Paste Queue
         self._paste_queue: List[str] = []
@@ -331,11 +491,14 @@ class ClipFloatDaemon(QObject):
     def _schedule_boot_update_check(self, attempt: int = 1) -> None:
         def _worker() -> None:
             res = check_for_updates(timeout=10.0)
-            self._boot_update_checked.emit(res, attempt)
+            if not self._shutting_down:
+                self._boot_update_checked.emit(res, attempt)
 
         threading.Thread(target=_worker, daemon=True, name="clipfloat-boot-update").start()
 
     def _on_boot_update_checked(self, res: UpdateCheckResult, attempt: int) -> None:
+        if self._shutting_down:
+            return
         if not res.ok:
             print(f"[clipfloat] update check (attempt {attempt}) failed: {res.error}", file=sys.stderr)
             if attempt == 1:
@@ -352,7 +515,8 @@ class ClipFloatDaemon(QObject):
 
             def _apply_worker() -> None:
                 ok, msg = apply_https_update(remote_commit=sha)
-                self._auto_update_finished.emit(ok, msg)
+                if not self._shutting_down:
+                    self._auto_update_finished.emit(ok, msg)
 
             threading.Thread(target=_apply_worker, daemon=True, name="clipfloat-auto-upd").start()
 
@@ -507,11 +671,28 @@ class ClipFloatDaemon(QObject):
             conn: QLocalSocket = self._server.nextPendingConnection()
             if not conn:
                 continue
-            conn.readyRead.connect(lambda c=conn: self._handle_ipc_socket(c))
+            conn.setProperty("cf_handled", False)
+            guard = QTimer(conn)
+            guard.setObjectName("cf_ipc_guard")
+            guard.setSingleShot(True)
+            guard.timeout.connect(conn.abort)
+            guard.start(1500)
+            conn.readyRead.connect(self._on_ipc_ready_read)
             conn.disconnected.connect(conn.deleteLater)
 
-    def _handle_ipc_socket(self, conn: QLocalSocket) -> None:
-        raw = bytes(conn.readAll()).decode("utf-8", errors="ignore").strip()
+    def _on_ipc_ready_read(self) -> None:
+        conn = self.sender()
+        if isinstance(conn, QLocalSocket):
+            guard = conn.findChild(QTimer, "cf_ipc_guard")
+            self._handle_ipc_socket(conn, guard)
+
+    def _handle_ipc_socket(self, conn: QLocalSocket, guard: Optional[QTimer] = None) -> None:
+        if conn.property("cf_handled"):
+            return
+        conn.setProperty("cf_handled", True)
+        if guard is not None:
+            guard.stop()
+        raw = bytes(conn.read(4096)).decode("utf-8", errors="ignore").strip()
         cmd = raw.splitlines()[0].strip().lower() if raw else ""
 
         if cmd == "toggle":
@@ -722,9 +903,37 @@ class ClipFloatDaemon(QObject):
     # ── Clipboard Watching & Persistence ──────────────────────────
 
     def _on_clipboard_changed(self) -> None:
+        self._empty_restore_timer.stop()
         if time.monotonic() < self._ignore_until:
             return
-        self._clip_timer.start(65)
+        self._clip_timer.start(55)
+
+    def _is_own_clipboard_owner(self, owner: int) -> bool:
+        if not owner:
+            return False
+        if self._my_clip_owner_win and owner == self._my_clip_owner_win:
+            return True
+        try:
+            if owner == int(self.popup.winId()):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _is_recent_internal_hash(self, h: str) -> bool:
+        return bool(h) and h == self._last_internal_hash and time.monotonic() < self._internal_hash_until
+
+    def _restore_if_still_empty(self) -> None:
+        if self.paused or self._shutting_down or not self.config.enable_x11_persistence:
+            return
+        if time.monotonic() < self._ignore_until:
+            return
+        mime = self.clipboard.mimeData(QClipboard.Clipboard)
+        if mime is not None and list(mime.formats()):
+            return
+        latest = self.store.get_latest_item()
+        if latest:
+            self._push_item_to_clipboard(latest)
 
     def _check_x11_owner(self) -> None:
         if not self.x11.available or time.monotonic() < self._ignore_until:
@@ -734,16 +943,11 @@ class ClipFloatDaemon(QObject):
             if self._last_owner_win == self._skip_persist_owner:
                 self._skip_persist_owner = 0
             elif self.config.enable_x11_persistence and not self.paused:
-                latest = self.store.get_latest_item()
-                if latest:
-                    self._push_item_to_clipboard(latest)
+                self._empty_restore_timer.start(140)
         elif owner != 0 and owner != self._last_owner_win:
-            try:
-                my_win = int(self.popup.winId())
-            except Exception:
-                my_win = 0
-            if owner != my_win and not self._clip_timer.isActive():
-                self._clip_timer.start(80)
+            self._empty_restore_timer.stop()
+            if not self._is_own_clipboard_owner(owner) and not self._clip_timer.isActive():
+                self._clip_timer.start(75)
         self._last_owner_win = owner
 
     def _is_sensitive_source(
@@ -810,7 +1014,7 @@ class ClipFloatDaemon(QObject):
         self._touch_activity()
         saved: Optional[ClipboardItem] = None
 
-        # 1. Real local files copied in Nautilus/Dolphin/Thunar (even when plain text paths also exist)
+        # 1. Local file URLs copied in file managers or media viewers
         local_files: List[str] = []
         if mime.hasUrls():
             for u in mime.urls():
@@ -818,26 +1022,49 @@ class ClipFloatDaemon(QObject):
                     lf = u.toLocalFile()
                     if lf and os.path.exists(lf):
                         local_files.append(lf)
+        if not local_files and mime.hasFormat("x-special/gnome-copied-files"):
+            gnome_raw = bytes(mime.data("x-special/gnome-copied-files")).decode("utf-8", errors="ignore")
+            for ln in gnome_raw.splitlines()[1:]:
+                u = QUrl(ln.strip())
+                if u.isValid() and u.isLocalFile():
+                    lf = u.toLocalFile()
+                    if lf and os.path.exists(lf):
+                        local_files.append(lf)
 
-        # 2. Browser "Copy Image" often puts BOTH image/png AND HTML <img> / image URL text!
-        has_img = mime.hasImage()
         raw_stripped = raw_text.strip()
-        is_browser_img_copy = False
-        if has_img:
-            if not raw_stripped:
-                is_browser_img_copy = True
-            elif mime.hasHtml() and "<img" in mime.html().lower():
-                is_browser_img_copy = True
-            elif raw_stripped.startswith(("http://", "https://")) and any(
-                ext in raw_stripped.lower()
-                for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
-            ):
-                is_browser_img_copy = True
+        max_bytes = int(self.config.max_item_size_mb * 1024 * 1024)
 
-        if local_files:
+        # 2. Check image capture FIRST so screenshots, browser images, and media-viewer copies
+        #    (e.g. eog/loupe/gwenview exporting image/* + text/uri-list, or single image file)
+        #    are always stored as IMAGE cards instead of plain FILE paths!
+        capture_img, fallback_img_file = resolve_image_capture(
+            mime, local_files, raw_stripped, owner_class
+        )
+
+        if capture_img:
+            encoded: Optional[tuple[bytes, int, int]] = None
+            img = extract_qimage_from_mime(self.clipboard, mime)
+            if img is not None:
+                encoded = encode_qimage_to_png_within_limit(img, max_bytes)
+            if encoded is None and fallback_img_file:
+                encoded = load_image_file_as_png(fallback_img_file, max_bytes)
+            if encoded is not None:
+                png_bytes, img_w, img_h = encoded
+                h = hashlib.sha256(b"img:" + png_bytes).hexdigest()
+                if not self._is_recent_internal_hash(h):
+                    self._last_internal_hash = ""
+                    saved = self.store.add_image(
+                        png_bytes,
+                        img_w,
+                        img_h,
+                        self.config,
+                        source_app=owner_class,
+                    )
+        elif local_files:
             joined = "\n".join(local_files)
             h = hashlib.sha256(b"text:" + joined.encode("utf-8")).hexdigest()
-            if h != self._last_internal_hash:
+            if not self._is_recent_internal_hash(h):
+                self._last_internal_hash = ""
                 saved = self.store.add_text(
                     joined,
                     self.config,
@@ -845,31 +1072,13 @@ class ClipFloatDaemon(QObject):
                     mime_type="text/uri-list",
                     force_type="file",
                 )
-        elif is_browser_img_copy:
-            img = self.clipboard.image(QClipboard.Clipboard)
-            if isinstance(img, QImage) and not img.isNull():
-                ba = QByteArray()
-                buf = QBuffer(ba)
-                buf.open(QIODevice.WriteOnly)
-                img.save(buf, "PNG")
-                buf.close()
-                png_bytes = bytes(ba)
-                if png_bytes:
-                    h = hashlib.sha256(b"img:" + png_bytes).hexdigest()
-                    if h != self._last_internal_hash:
-                        saved = self.store.add_image(
-                            png_bytes,
-                            img.width(),
-                            img.height(),
-                            self.config,
-                            source_app=owner_class,
-                        )
         elif mime.hasUrls() and not raw_stripped:
             urls = [u.toLocalFile() or u.toString() for u in mime.urls() if u.isValid()]
             joined = "\n".join(u for u in urls if u)
             if joined:
                 h = hashlib.sha256(b"text:" + joined.encode("utf-8")).hexdigest()
-                if h != self._last_internal_hash:
+                if not self._is_recent_internal_hash(h):
+                    self._last_internal_hash = ""
                     saved = self.store.add_text(
                         joined,
                         self.config,
@@ -879,16 +1088,15 @@ class ClipFloatDaemon(QObject):
                     )
         elif raw_stripped:
             h = hashlib.sha256(b"text:" + raw_text.encode("utf-8")).hexdigest()
-            if h != self._last_internal_hash:
+            if not self._is_recent_internal_hash(h):
+                self._last_internal_hash = ""
                 saved = self.store.add_text(
                     raw_text,
                     self.config,
                     source_app=owner_class,
                 )
         elif not formats and self.config.enable_x11_persistence:
-            latest = self.store.get_latest_item()
-            if latest:
-                self._push_item_to_clipboard(latest)
+            self._empty_restore_timer.start(140)
             return
 
         self._last_owner_win = self.x11.get_clipboard_owner_window()
@@ -897,9 +1105,20 @@ class ClipFloatDaemon(QObject):
 
     # ── Clipboard Writing & Terminal-Aware Auto-Paste ─────────────
 
+    def _mark_internal_write(self, content_hash: str) -> None:
+        now = time.monotonic()
+        self._ignore_until = now + 0.25
+        self._last_internal_hash = content_hash
+        self._internal_hash_until = now + 1.25
+        owner = self.x11.get_clipboard_owner_window()
+        if owner:
+            self._my_clip_owner_win = owner
+            self._last_owner_win = owner
+
     def _push_item_to_clipboard(self, item: ClipboardItem) -> bool:
-        self._ignore_until = time.monotonic() + 0.85
+        self._ignore_until = time.monotonic() + 0.25
         self._last_internal_hash = item.content_hash
+        self._internal_hash_until = time.monotonic() + 1.25
         if item.item_type == "image":
             blob = self.store.resolve_blob_path(item)
             if not blob or not blob.is_file():
@@ -908,6 +1127,7 @@ class ClipFloatDaemon(QObject):
             if img.isNull():
                 return False
             self.clipboard.setImage(img, QClipboard.Clipboard)
+            self._mark_internal_write(item.content_hash)
             return True
         if item.item_type == "file" and item.text_content:
             lines = [ln.strip() for ln in item.text_content.splitlines() if ln.strip()]
@@ -924,16 +1144,21 @@ class ClipFloatDaemon(QObject):
                 gnome_payload = ("copy\n" + "\n".join(u.toString() for u in urls)).encode("utf-8")
                 mime.setData("x-special/gnome-copied-files", QByteArray(gnome_payload))
                 self.clipboard.setMimeData(mime, QClipboard.Clipboard)
+                self._mark_internal_write(item.content_hash)
                 return True
         if item.text_content is not None:
             self.clipboard.setText(item.text_content, QClipboard.Clipboard)
+            self._mark_internal_write(item.content_hash)
             return True
         return False
 
     def _push_raw_text_to_clipboard(self, text: str) -> None:
-        self._ignore_until = time.monotonic() + 0.85
-        self._last_internal_hash = hashlib.sha256(b"text:" + text.encode("utf-8")).hexdigest()
+        h = hashlib.sha256(b"text:" + text.encode("utf-8")).hexdigest()
+        self._ignore_until = time.monotonic() + 0.25
+        self._last_internal_hash = h
+        self._internal_hash_until = time.monotonic() + 1.25
         self.clipboard.setText(text, QClipboard.Clipboard)
+        self._mark_internal_write(h)
 
     def _perform_auto_paste(self) -> None:
         if not self.config.auto_paste:
@@ -985,8 +1210,10 @@ class ClipFloatDaemon(QObject):
         buf.open(QIODevice.WriteOnly)
         img.save(buf, "PNG")
         buf.close()
-        self._ignore_until = time.monotonic() + 0.85
-        self._last_internal_hash = hashlib.sha256(b"img:" + bytes(ba)).hexdigest()
+        self._ignore_until = time.monotonic() + 0.25
+        gif_h = hashlib.sha256(b"img:" + bytes(ba)).hexdigest()
+        self._last_internal_hash = gif_h
+        self._internal_hash_until = time.monotonic() + 1.25
         mime = QMimeData()
         try:
             raw_gif = Path(local_path).read_bytes()
@@ -996,10 +1223,12 @@ class ClipFloatDaemon(QObject):
             pass
         mime.setImageData(img)
         self.clipboard.setMimeData(mime, QClipboard.Clipboard)
+        self._mark_internal_write(gif_h)
         self._perform_auto_paste()
 
     def _on_history_cleared(self) -> None:
         self._last_internal_hash = ""
+        self._internal_hash_until = 0.0
 
     def restart_in_place(self) -> None:
         """Spawn a detached restart helper and shut down cleanly so an update takes effect."""
@@ -1045,8 +1274,12 @@ class ClipFloatDaemon(QObject):
             self.popup.show_toast(f"Hotkey error: {msg[:36]}", 3200)
 
     def shutdown(self) -> None:
+        self._shutting_down = True
         self._watchdog.stop()
         self._idle_timer.stop()
+        self._clip_timer.stop()
+        self._empty_restore_timer.stop()
+        self._periodic_upd_timer.stop()
         self._stop_lock_watcher()
         self.media.shutdown()
         self._server.close()

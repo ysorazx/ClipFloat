@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import os
 import time
 from pathlib import Path
@@ -21,10 +22,49 @@ from PyQt5.QtWidgets import (
     QWidgetAction,
 )
 
-from .classifier import format_relative_time, format_size, parse_color_hex
+from .classifier import format_relative_time, format_size, git_ssh_to_https_url, parse_color_hex
 from .icons import render_svg_pixmap, svg_icon
 from .storage import ClipboardItem
 from .styles import DANGER, PIN_GOLD
+
+
+class _BoundedThumbCache:
+    """Bounded LRU cache for pre-scaled card thumbnails (max 64 entries -> <4 MB RAM)."""
+
+    def __init__(self, max_entries: int = 64) -> None:
+        self._max = max_entries
+        self._data: "OrderedDict[tuple[str, int, int, int, int], QPixmap]" = OrderedDict()
+
+    def get(self, image_path: Path, width: int, height: int) -> Optional[QPixmap]:
+        try:
+            st = image_path.stat()
+        except OSError:
+            return None
+        key = (str(image_path), st.st_mtime_ns, st.st_size, width, height)
+        cached = self._data.get(key)
+        if cached is not None:
+            self._data.move_to_end(key)
+            return cached
+        pix = QPixmap(str(image_path))
+        if pix.isNull():
+            return None
+        scaled = pix.scaled(
+            width * 2,
+            height * 2,
+            Qt.KeepAspectRatioByExpanding,
+            Qt.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(2.0)
+        self._data[key] = scaled
+        if len(self._data) > self._max:
+            self._data.popitem(last=False)
+        return scaled
+
+    def clear(self) -> None:
+        self._data.clear()
+
+
+_THUMB_CACHE = _BoundedThumbCache(max_entries=64)
 
 
 class ColorSwatch(QWidget):
@@ -58,15 +98,7 @@ class RoundedThumb(QWidget):
         self.setFixedSize(width, height)
         self._pixmap: Optional[QPixmap] = None
         if image_path and image_path.is_file():
-            pix = QPixmap(str(image_path))
-            if not pix.isNull():
-                self._pixmap = pix.scaled(
-                    width * 2,
-                    height * 2,
-                    Qt.KeepAspectRatioByExpanding,
-                    Qt.SmoothTransformation,
-                )
-                self._pixmap.setDevicePixelRatio(2.0)
+            self._pixmap = _THUMB_CACHE.get(image_path, width, height)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -208,7 +240,7 @@ class ClipboardCard(QFrame):
 
         # Monochrome check circle for multi-select mode
         self._select_circle = SelectCircle(self._multi_selected)
-        self._select_circle.clicked.connect(lambda: self.select_toggled.emit(self.item.id))
+        self._select_circle.clicked.connect(self._emit_select)
         self._select_circle.setVisible(self._selection_mode or self._multi_selected)
         root.addWidget(self._select_circle, 0, Qt.AlignVCenter)
 
@@ -231,7 +263,7 @@ class ClipboardCard(QFrame):
             self._img_eye_btn.setToolTip("Preview full image")
             self._img_eye_btn.setCursor(Qt.PointingHandCursor)
             self._img_eye_btn.setFocusPolicy(Qt.NoFocus)
-            self._img_eye_btn.clicked.connect(lambda: self.preview_requested.emit(self.item.id))
+            self._img_eye_btn.clicked.connect(self._emit_preview)
 
         self._actions_box = QWidget()
         act_lay = QHBoxLayout(self._actions_box)
@@ -242,20 +274,20 @@ class ClipboardCard(QFrame):
         pin_color = PIN_GOLD if self.item.pinned else "#F2F2F5"
         self._pin_btn = self._make_action_btn(pin_icon_name, pin_color, "Pin / Unpin (Ctrl+P)")
         self._pin_btn.setProperty("pinned", "true" if self.item.pinned else "false")
-        self._pin_btn.clicked.connect(lambda: self.pin_requested.emit(self.item.id))
+        self._pin_btn.clicked.connect(self._emit_pin)
         act_lay.addWidget(self._pin_btn)
 
         copy_btn = self._make_action_btn("copy", "#F2F2F5", "Copy only (Shift+Enter)")
-        copy_btn.clicked.connect(lambda: self.copy_requested.emit(self.item.id))
+        copy_btn.clicked.connect(self._emit_copy)
         act_lay.addWidget(copy_btn)
 
         if self.item.item_type == "image":
             prev_btn = self._make_action_btn("eye", "#F2F2F5", "Preview full image")
-            prev_btn.clicked.connect(lambda: self.preview_requested.emit(self.item.id))
+            prev_btn.clicked.connect(self._emit_preview)
             act_lay.addWidget(prev_btn)
         else:
             edit_btn = self._make_action_btn("edit", "#F2F2F5", "Edit snippet")
-            edit_btn.clicked.connect(lambda: self.edit_requested.emit(self.item.id))
+            edit_btn.clicked.connect(self._emit_edit)
             act_lay.addWidget(edit_btn)
 
         if self.item.item_type == "url":
@@ -265,7 +297,7 @@ class ClipboardCard(QFrame):
 
         del_btn = self._make_action_btn("trash", "#F2F2F5", "Delete (Del)")
         del_btn.setProperty("danger", "true")
-        del_btn.clicked.connect(lambda: self.delete_requested.emit(self.item.id))
+        del_btn.clicked.connect(self._emit_delete)
         act_lay.addWidget(del_btn)
 
         # Center content column — header badges + actions on top row, full-width preview below!
@@ -485,9 +517,33 @@ class ClipboardCard(QFrame):
         btn.setFocusPolicy(Qt.NoFocus)
         return btn
 
+    def _emit_select(self) -> None:
+        self.select_toggled.emit(self.item.id)
+
+    def _emit_pin(self) -> None:
+        self.pin_requested.emit(self.item.id)
+
+    def _emit_copy(self) -> None:
+        self.copy_requested.emit(self.item.id)
+
+    def _emit_edit(self) -> None:
+        self.edit_requested.emit(self.item.id)
+
+    def _emit_preview(self) -> None:
+        self.preview_requested.emit(self.item.id)
+
+    def _emit_delete(self) -> None:
+        self.delete_requested.emit(self.item.id)
+
     def _open_url(self) -> None:
         if self.item.text_content:
-            QDesktopServices.openUrl(QUrl(self.item.text_content.strip()))
+            target = git_ssh_to_https_url(self.item.text_content.strip())
+            QDesktopServices.openUrl(QUrl(target))
+
+    def cleanup(self) -> None:
+        """Stop in-flight animations before widget deletion."""
+        if self._actions_anim is not None:
+            self._actions_anim.stop()
 
     def _sync_root_margins(self) -> None:
         if self._selection_mode or self._multi_selected:
@@ -657,7 +713,8 @@ class ClipboardCard(QFrame):
 
         del_wa = QWidgetAction(menu)
         del_btn = _DangerMenuRow(menu)
-        del_btn.clicked.connect(lambda: (menu.close(), self.delete_requested.emit(self.item.id)))
+        del_btn.clicked.connect(menu.close)
+        del_btn.clicked.connect(self._emit_delete)
         del_wa.setDefaultWidget(del_btn)
         menu.addAction(del_wa)
         refs["delete_wa"] = del_wa
@@ -665,7 +722,10 @@ class ClipboardCard(QFrame):
 
     def contextMenuEvent(self, event) -> None:
         menu, refs = self.build_context_menu()
-        chosen = menu.exec_(event.globalPos())
+        try:
+            chosen = menu.exec_(event.globalPos())
+        finally:
+            menu.deleteLater()
         if chosen in refs["transforms"]:
             self.transform_paste_requested.emit(self.item.id, refs["transforms"][chosen])
         elif chosen == refs.get("paste"):

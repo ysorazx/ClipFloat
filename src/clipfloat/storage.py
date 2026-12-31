@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import time
@@ -76,8 +77,9 @@ class ClipboardStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
 
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self.conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA busy_timeout=5000;")
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self.conn.execute("PRAGMA synchronous=NORMAL;")
         self.conn.executescript(SCHEMA_SQL)
@@ -169,6 +171,12 @@ class ClipboardStore:
         except OSError:
             pass
 
+    def _write_blob_atomic(self, blob_name: str, data: bytes) -> None:
+        dest = self.blobs_dir / blob_name
+        tmp = self.blobs_dir / f".{blob_name}.{os.getpid()}.tmp"
+        tmp.write_bytes(data)
+        tmp.replace(dest)
+
     def cleanup_orphan_blobs(self) -> int:
         rows = self.conn.execute(
             "SELECT blob_path FROM items WHERE blob_path IS NOT NULL"
@@ -176,7 +184,7 @@ class ClipboardStore:
         active = {r["blob_path"] for r in rows}
         removed = 0
         for p in self.blobs_dir.iterdir():
-            if p.is_file() and p.name not in active:
+            if p.is_file() and (p.name not in active or p.suffix == ".tmp"):
                 try:
                     p.unlink()
                     removed += 1
@@ -275,7 +283,7 @@ class ClipboardStore:
                 blob_name = existing["blob_path"] or f"{content_hash[:24]}.png"
                 blob_file = self.blobs_dir / blob_name
                 if not blob_file.exists():
-                    blob_file.write_bytes(png_bytes)
+                    self._write_blob_atomic(blob_name, png_bytes)
                 self.conn.execute(
                     "UPDATE items SET updated_at = ?, blob_path = ? WHERE id = ?",
                     (now, blob_name, existing["id"]),
@@ -285,7 +293,7 @@ class ClipboardStore:
                 return self.get_item(int(existing["id"]))
 
         blob_name = f"{content_hash[:24]}.png"
-        (self.blobs_dir / blob_name).write_bytes(png_bytes)
+        self._write_blob_atomic(blob_name, png_bytes)
         preview = f"Image ({width}×{height})"
 
         cur = self.conn.execute(
@@ -346,9 +354,11 @@ class ClipboardStore:
 
         q = query.strip()
         if q:
-            like = f"%{q}%"
+            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = f"%{escaped}%"
             clauses.append(
-                "(label LIKE ? OR text_content LIKE ? OR preview_text LIKE ? OR source_app LIKE ?)"
+                "(label LIKE ? ESCAPE '\\' OR text_content LIKE ? ESCAPE '\\' "
+                "OR preview_text LIKE ? ESCAPE '\\' OR source_app LIKE ? ESCAPE '\\')"
             )
             params.extend([like, like, like, like])
 
@@ -490,11 +500,18 @@ class ClipboardStore:
         self.conn.commit()
         return int(cur.rowcount or 0), skipped
 
-    def update_text(self, item_id: int, new_text: str) -> Optional[ClipboardItem]:
+    def update_text(
+        self,
+        item_id: int,
+        new_text: str,
+        max_bytes: int = 25 * 1024 * 1024,
+    ) -> Optional[ClipboardItem]:
         item = self.get_item(item_id)
-        if not item or item.item_type == "image":
+        if not item or item.item_type == "image" or not new_text or not new_text.strip():
             return None
         raw = new_text.encode("utf-8")
+        if len(raw) > max_bytes:
+            return None
         new_hash = hashlib.sha256(b"text:" + raw).hexdigest()
         new_type = classify_text(new_text)
         preview = make_preview(new_text)

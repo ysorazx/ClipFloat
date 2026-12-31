@@ -148,24 +148,58 @@ class ClipFloatConfig:
             raw = json.loads(cfg_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return cls(_path=cfg_path)
+        if not isinstance(raw, dict):
+            return cls(_path=cfg_path)
 
         valid_fields = {k for k in cls.__dataclass_fields__.keys() if not k.startswith("_")}
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
-        cfg = cls(**filtered, _path=cfg_path)
-        cfg.sanitize()
-        return cfg
+        try:
+            cfg = cls(**filtered, _path=cfg_path)
+            cfg.sanitize()
+            return cfg
+        except Exception:
+            return cls(_path=cfg_path)
 
     def sanitize(self) -> None:
-        self.max_history = max(0, min(int(self.max_history), 10000))
-        self.max_pinned = max(0, min(int(self.max_pinned), 500))
-        self.max_item_size_mb = max(0.5, min(float(self.max_item_size_mb), 100.0))
-        self.max_image_cache_mb = max(5.0, min(float(self.max_image_cache_mb), 1000.0))
-        self.max_gif_cache_mb = max(10.0, min(float(self.max_gif_cache_mb), 500.0))
-        self.auto_clear_unpinned_minutes = max(1, min(int(self.auto_clear_unpinned_minutes), 480))
-        self.paste_delay_ms = max(20, min(int(self.paste_delay_ms), 500))
-        self.window_opacity = max(0.60, min(float(self.window_opacity), 1.0))
-        self.window_width = max(320, min(int(self.window_width), 680))
-        self.window_height = max(400, min(int(self.window_height), 920))
+        def _int(val: Any, default: int, lo: int, hi: int) -> int:
+            try:
+                return max(lo, min(int(val), hi))
+            except (TypeError, ValueError):
+                return default
+
+        def _flt(val: Any, default: float, lo: float, hi: float) -> float:
+            try:
+                f = float(val)
+                if f != f:  # NaN check
+                    return default
+                return max(lo, min(f, hi))
+            except (TypeError, ValueError):
+                return default
+
+        self.max_history = _int(self.max_history, 50, 0, 10000)
+        self.max_pinned = _int(self.max_pinned, 15, 0, 500)
+        self.max_item_size_mb = _flt(self.max_item_size_mb, 5.0, 0.5, 100.0)
+        self.max_image_cache_mb = _flt(self.max_image_cache_mb, 50.0, 5.0, 1000.0)
+        self.max_gif_cache_mb = _flt(self.max_gif_cache_mb, 50.0, 10.0, 500.0)
+        self.auto_clear_unpinned_minutes = _int(self.auto_clear_unpinned_minutes, 30, 1, 480)
+        self.paste_delay_ms = _int(self.paste_delay_ms, 90, 20, 500)
+        self.window_opacity = _flt(self.window_opacity, 0.99, 0.60, 1.0)
+        self.window_width = _int(self.window_width, 412, 320, 680)
+        self.window_height = _int(self.window_height, 570, 400, 920)
+        if not isinstance(self.ignored_apps, list):
+            self.ignored_apps = list(DEFAULT_IGNORED_APPS)
+        if not isinstance(self.terminal_apps, list):
+            self.terminal_apps = list(DEFAULT_TERMINAL_APPS)
+        if not isinstance(self.recent_emojis, list):
+            self.recent_emojis = []
+        if not isinstance(self.recent_kaomojis, list):
+            self.recent_kaomojis = []
+        if not isinstance(self.recent_symbols, list):
+            self.recent_symbols = []
+        if not isinstance(self.recent_gifs, list):
+            self.recent_gifs = []
+        if not isinstance(self.favorite_gifs, list):
+            self.favorite_gifs = []
         if self.dump_order not in ("oldest_first", "newest_first"):
             self.dump_order = "oldest_first"
         if self.dump_scope not in ("all", "filtered", "pinned", "selected"):
@@ -174,9 +208,9 @@ class ClipFloatConfig:
             self.gif_provider = "klipy"
         if self.gif_paste_mode not in ("url", "image"):
             self.gif_paste_mode = "url"
-        self.recent_emojis = list(dict.fromkeys(self.recent_emojis))[:24]
-        self.recent_kaomojis = list(dict.fromkeys(self.recent_kaomojis))[:16]
-        self.recent_symbols = list(dict.fromkeys(self.recent_symbols))[:24]
+        self.recent_emojis = list(dict.fromkeys(str(x) for x in self.recent_emojis if x))[:24]
+        self.recent_kaomojis = list(dict.fromkeys(str(x) for x in self.recent_kaomojis if x))[:16]
+        self.recent_symbols = list(dict.fromkeys(str(x) for x in self.recent_symbols if x))[:24]
         # Deduplicate recent GIFs by full_url (keep newest first, cap at 60)
         seen_gif_urls = set()
         dedup_gifs = []
@@ -228,7 +262,7 @@ class ClipFloatConfig:
         self._path = cfg_path
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {k: v for k, v in asdict(self).items() if not k.startswith("_")}
-        tmp = cfg_path.with_suffix(".tmp")
+        tmp = cfg_path.parent / f".{cfg_path.name}.{os.getpid()}.tmp"
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(cfg_path)
 

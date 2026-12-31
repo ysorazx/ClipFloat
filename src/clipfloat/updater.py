@@ -116,7 +116,12 @@ def last_update_applied_age_seconds() -> float:
     return float("inf")
 
 
-def _https_get(url: str, timeout: float = 12.0, accept: str = "application/vnd.github+json") -> bytes:
+def _https_get(
+    url: str,
+    timeout: float = 12.0,
+    accept: str = "application/vnd.github+json",
+    max_bytes: int = 25 * 1024 * 1024,
+) -> bytes:
     req = urllib.request.Request(
         url,
         headers={
@@ -127,7 +132,20 @@ def _https_get(url: str, timeout: float = 12.0, accept: str = "application/vnd.g
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         if resp.status != 200:
             raise RuntimeError(f"HTTP {resp.status}")
-        return resp.read()
+        cl = resp.headers.get("Content-Length")
+        if cl and cl.isdigit() and int(cl) > max_bytes:
+            raise RuntimeError("Download exceeds size limit")
+        chunks = []
+        total = 0
+        while True:
+            buf = resp.read(65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise RuntimeError("Download exceeds size limit")
+            chunks.append(buf)
+        return b"".join(chunks)
 
 
 def _parse_commits_atom(atom_bytes: bytes) -> Tuple[str, str, str]:
@@ -215,15 +233,23 @@ def check_for_updates(timeout: float = 8.0) -> UpdateCheckResult:
     )
 
 
-def safe_extract_tarball(tar_bytes: bytes, dest_dir: Path) -> Path:
-    """Safely extract a GitHub source tarball, rejecting any path-traversal entries.
+def safe_extract_tarball(
+    tar_bytes: bytes,
+    dest_dir: Path,
+    max_files: int = 600,
+    max_total_bytes: int = 60 * 1024 * 1024,
+) -> Path:
+    """Safely extract a GitHub source tarball, rejecting traversal entries and tar bombs.
 
     Returns the extracted repository root folder path.
     """
     dest_resolved = dest_dir.resolve()
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
         members = tf.getmembers()
+        if len(members) > max_files:
+            raise RuntimeError(f"Archive contains too many entries ({len(members)})")
         safe_members = []
+        total_size = 0
         for member in members:
             # Skip symlinks/hardlinks/devices for defense-in-depth
             if member.issym() or member.islnk() or member.isdev():
@@ -233,6 +259,9 @@ def safe_extract_tarball(tar_bytes: bytes, dest_dir: Path) -> Path:
                 target.relative_to(dest_resolved)
             except ValueError as exc:
                 raise RuntimeError(f"Unsafe archive entry rejected: {member.name}") from exc
+            total_size += max(0, int(member.size))
+            if total_size > max_total_bytes:
+                raise RuntimeError("Archive exceeds safe uncompressed size limit")
             safe_members.append(member)
         tf.extractall(dest_resolved, members=safe_members)
 
