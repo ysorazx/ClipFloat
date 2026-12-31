@@ -56,11 +56,17 @@ fn html_unescape_basic(s: &str) -> String {
         .replace("&#x27;", "'")
 }
 
+pub fn https_agent(timeout_secs: u64) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_secs(timeout_secs));
+    if let Ok(connector) = native_tls::TlsConnector::new() {
+        builder = builder.tls_connector(Arc::new(connector));
+    }
+    builder.build()
+}
+
 pub fn http_get_bytes(url: &str, timeout_secs: u64, web_ua: bool, max_bytes: usize) -> Option<Vec<u8>> {
     let ua = if web_ua { WEB_USER_AGENT } else { USER_AGENT };
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build();
+    let agent = https_agent(timeout_secs);
     let resp = agent
         .get(url)
         .set("User-Agent", ua)

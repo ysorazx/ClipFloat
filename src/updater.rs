@@ -112,9 +112,7 @@ pub fn last_update_applied_age_seconds() -> f64 {
 }
 
 fn https_get(url: &str, timeout_secs: u64, accept: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build();
+    let agent = crate::media_loader::https_agent(timeout_secs);
     let resp = agent
         .get(url)
         .set("User-Agent", &format!("ClipFloat/{VERSION} (Linux Rust Updater)"))

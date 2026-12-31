@@ -169,6 +169,7 @@ dependencies = [
  "idna",
  "image",
  "libc",
+ "native-tls",
  "once_cell",
  "pango",
  "percent-encoding",
