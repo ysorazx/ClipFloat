@@ -42,7 +42,10 @@ jobs:
       - name: Smoke-test standalone self-installer in isolated HOME
         run: |
           TEST_HOME="$(mktemp -d)"
-          HOME="${TEST_HOME}" ./dist/ClipFloat-linux-x86_64 --install --no-start
+          HOME="${TEST_HOME}" \
+            XDG_CONFIG_HOME="${TEST_HOME}/.config" \
+            XDG_DATA_HOME="${TEST_HOME}/.local/share" \
+            ./dist/ClipFloat-linux-x86_64 --install --no-start
           test -x "${TEST_HOME}/.ClipFloat/bin/clipfloat"
           test -x "${TEST_HOME}/.ClipFloat/bin/clipfloat-trigger"
           test -L "${TEST_HOME}/.local/bin/clipfloat"
