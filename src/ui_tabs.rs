@@ -815,12 +815,15 @@ impl ModernGifTile {
             if st.is_fav || st.hovered || st.kb_focused {
                 let cx = w - 19.0;
                 let cy = 19.0;
-                let bg_alpha = if st.star_hovered { 215.0 / 255.0 } else { 170.0 / 255.0 };
                 cr.new_sub_path();
                 cr.arc(cx, cy, 12.0, 0.0, std::f64::consts::TAU);
-                cr.set_source_rgba(20.0 / 255.0, 21.0 / 255.0, 24.0 / 255.0, bg_alpha);
+                if st.star_hovered {
+                    cr.set_source_rgba(32.0 / 255.0, 34.0 / 255.0, 38.0 / 255.0, 1.0);
+                } else {
+                    cr.set_source_rgba(22.0 / 255.0, 23.0 / 255.0, 26.0 / 255.0, 1.0);
+                }
                 let _ = cr.fill_preserve();
-                cr.set_source_rgba(1.0, 1.0, 1.0, 62.0 / 255.0);
+                cr.set_source_rgba(82.0 / 255.0, 84.0 / 255.0, 90.0 / 255.0, 1.0);
                 cr.set_line_width(1.0);
                 let _ = cr.stroke();
 
@@ -842,7 +845,7 @@ impl ModernGifTile {
                 cr.set_source_rgba(106.0 / 255.0, 204.0 / 255.0, 251.0 / 255.0, 1.0);
                 cr.set_line_width(2.0);
             } else {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 42.0 / 255.0);
+                cr.set_source_rgba(67.0 / 255.0, 68.0 / 255.0, 72.0 / 255.0, 1.0);
                 cr.set_line_width(1.0);
             }
             let _ = cr.stroke();
@@ -1071,6 +1074,7 @@ pub struct GifTab {
     fav_btn: gtk::Button,
     clear_hist_btn: gtk::Button,
     paste_mode_btn: gtk::Button,
+    add_btn: gtk::Button,
     add_bar: gtk::Box,
     add_url: gtk::Entry,
     add_title: gtk::Entry,
@@ -1090,22 +1094,27 @@ impl GifTab {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
 
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        top.set_size_request(-1, 24);
+
         let browse_btn = gtk::Button::with_label("Discover");
         browse_btn.style_context().add_class("filter-pill");
         browse_btn.set_relief(gtk::ReliefStyle::None);
         browse_btn.set_can_focus(false);
+        browse_btn.set_valign(gtk::Align::Center);
         set_pointer_cursor(&browse_btn);
 
         let hist_btn = gtk::Button::with_label("History");
         hist_btn.style_context().add_class("filter-pill");
         hist_btn.set_relief(gtk::ReliefStyle::None);
         hist_btn.set_can_focus(false);
+        hist_btn.set_valign(gtk::Align::Center);
         set_pointer_cursor(&hist_btn);
 
         let fav_btn = gtk::Button::with_label("Favorites");
         fav_btn.style_context().add_class("filter-pill");
         fav_btn.set_relief(gtk::ReliefStyle::None);
         fav_btn.set_can_focus(false);
+        fav_btn.set_valign(gtk::Align::Center);
         set_pointer_cursor(&fav_btn);
 
         top.pack_start(&browse_btn, false, false, 0);
@@ -1113,20 +1122,22 @@ impl GifTab {
         top.pack_start(&fav_btn, false, false, 0);
 
         let add_btn = gtk::Button::new();
-        add_btn.style_context().add_class("card-action-btn");
+        add_btn.style_context().add_class("gif-add-btn");
         add_btn.set_relief(gtk::ReliefStyle::None);
         add_btn.set_can_focus(false);
-        add_btn.set_size_request(24, 23);
+        add_btn.set_size_request(24, 24);
+        add_btn.set_valign(gtk::Align::Center);
         add_btn.set_tooltip_text(Some("Add a custom GIF URL to Favorites"));
-        let plus_img = svg_gtk_image("plus", "#E5E5E5", 13);
+        let plus_img = svg_gtk_image("plus", "#E5E5E5", 12);
         add_btn.set_image(Some(&plus_img));
         add_btn.set_always_show_image(true);
         set_pointer_cursor(&add_btn);
 
         let paste_mode_btn = gtk::Button::with_label("URL");
-        paste_mode_btn.style_context().add_class("secondary-btn");
+        paste_mode_btn.style_context().add_class("gif-mode-pill");
         paste_mode_btn.set_relief(gtk::ReliefStyle::None);
         paste_mode_btn.set_can_focus(false);
+        paste_mode_btn.set_valign(gtk::Align::Center);
         paste_mode_btn.set_tooltip_text(Some(
             "URL mode pastes the GIF link (native Discord embed) · IMG mode pastes image frame",
         ));
@@ -1136,6 +1147,7 @@ impl GifTab {
         clear_hist_btn.style_context().add_class("chip-btn");
         clear_hist_btn.set_relief(gtk::ReliefStyle::None);
         clear_hist_btn.set_can_focus(false);
+        clear_hist_btn.set_valign(gtk::Align::Center);
         clear_hist_btn.set_tooltip_text(Some("Clear GIF history"));
         clear_hist_btn.set_no_show_all(true);
         set_pointer_cursor(&clear_hist_btn);
@@ -1230,6 +1242,7 @@ impl GifTab {
             fav_btn: fav_btn.clone(),
             clear_hist_btn: clear_hist_btn.clone(),
             paste_mode_btn: paste_mode_btn.clone(),
+            add_btn: add_btn.clone(),
             add_bar: add_bar.clone(),
             add_url: add_url.clone(),
             add_title: add_title.clone(),
@@ -1321,6 +1334,20 @@ impl GifTab {
 
         tab.sync_controls();
         tab
+    }
+
+    pub fn subtab_widgets(&self) -> Vec<gtk::Widget> {
+        vec![
+            self.browse_btn.clone().upcast(),
+            self.hist_btn.clone().upcast(),
+            self.fav_btn.clone().upcast(),
+            self.paste_mode_btn.clone().upcast(),
+            self.add_btn.clone().upcast(),
+        ]
+    }
+
+    pub fn clear_history_btn(&self) -> gtk::Button {
+        self.clear_hist_btn.clone()
     }
 
     pub fn has_input_focus(&self) -> bool {

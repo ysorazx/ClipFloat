@@ -14,5 +14,6 @@ pub mod ui_cards;
 pub mod ui_drawers;
 pub mod ui_popup;
 pub mod ui_tabs;
+pub mod uninstall;
 pub mod updater;
 pub mod x11_bridge;

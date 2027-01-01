@@ -19,7 +19,7 @@ use clipfloat::ui_popup::{
 };
 use clipfloat::x11_bridge::X11Bridge;
 
-fn capture_window(win: &gtk::Window, out_path: &PathBuf) {
+fn capture_window_with_backdrop(win: &gtk::Window, out_path: &PathBuf, striped: bool) {
     let w = win.allocated_width().max(400);
     let h = win.allocated_height().max(500);
     let mut alloc = win.allocation();
@@ -34,8 +34,49 @@ fn capture_window(win: &gtk::Window, out_path: &PathBuf) {
     win.draw(&cr);
     let group = cr.pop_group().unwrap();
 
-    cr.set_source_rgba(14.0 / 255.0, 15.0 / 255.0, 17.0 / 255.0, 1.0);
-    let _ = cr.paint();
+    if striped {
+        // High-contrast striped + text backdrop to prove background-only panel opacity
+        cr.set_source_rgba(18.0 / 255.0, 22.0 / 255.0, 30.0 / 255.0, 1.0);
+        let _ = cr.paint();
+
+        let stripe_w = 24.0;
+        let mut x = -(h as f64);
+        let mut idx = 0;
+        while x < (w as f64) + (h as f64) {
+            if idx % 3 == 0 {
+                cr.set_source_rgba(106.0 / 255.0, 204.0 / 255.0, 251.0 / 255.0, 0.90);
+            } else if idx % 3 == 1 {
+                cr.set_source_rgba(245.0 / 255.0, 183.0 / 255.0, 73.0 / 255.0, 0.85);
+            } else {
+                cr.set_source_rgba(235.0 / 255.0, 238.0 / 255.0, 244.0 / 255.0, 0.85);
+            }
+            cr.move_to(x, 0.0);
+            cr.line_to(x + stripe_w * 0.5, 0.0);
+            cr.line_to(x + stripe_w * 0.5 + (h as f64) * 0.45, h as f64);
+            cr.line_to(x + (h as f64) * 0.45, h as f64);
+            cr.close_path();
+            let _ = cr.fill();
+            x += stripe_w;
+            idx += 1;
+        }
+
+        cr.select_font_face("Inter", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        cr.set_font_size(20.0);
+        let mut y = 26.0;
+        while y < h as f64 {
+            cr.set_source_rgba(12.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0, 0.95);
+            cr.move_to(10.0, y + 1.0);
+            let _ = cr.show_text("CLIPFLOAT OPACITY TEST 1234567890 ABCXYZ");
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+            cr.move_to(9.0, y);
+            let _ = cr.show_text("CLIPFLOAT OPACITY TEST 1234567890 ABCXYZ");
+            y += 32.0;
+        }
+    } else {
+        cr.set_source_rgba(14.0 / 255.0, 15.0 / 255.0, 17.0 / 255.0, 1.0);
+        let _ = cr.paint();
+    }
+
     let _ = cr.set_source(&group);
     let _ = cr.paint();
     drop(cr);
@@ -43,6 +84,10 @@ fn capture_window(win: &gtk::Window, out_path: &PathBuf) {
     let mut f = fs::File::create(out_path).unwrap();
     surf.write_to_png(&mut f).unwrap();
     println!("Saved {} ({w}x{h})", out_path.display());
+}
+
+fn capture_window(win: &gtk::Window, out_path: &PathBuf) {
+    capture_window_with_backdrop(win, out_path, false);
 }
 
 fn main() {
@@ -156,6 +201,7 @@ fn main() {
         on_queue_paste_next: Rc::new(|| {}),
         on_privacy_settings_changed: Rc::new(|| {}),
         on_auto_update_enabled: Rc::new(|| {}),
+        on_uninstall_confirmed: Rc::new(|| {}),
     };
 
     let popup = ClipFloatPopup::new(store.clone(), cfg_rc, x11_rc, media.clone(), noop_cbs);
@@ -243,6 +289,19 @@ fn main() {
                 p.show_privacy_curtain_for_preview();
             }),
         ),
+        (
+            "13_panel_opacity.png",
+            Box::new(|p| {
+                p.dismiss();
+                p.window.show();
+                p.window.set_opacity(1.0);
+                p.show_main_page();
+                p.switch_master_tab(TAB_CLIPBOARD);
+                p.set_queue_state(2, 2);
+                p.click_filter_pill("all");
+                p.set_panel_opacity(0.68);
+            }),
+        ),
     ];
 
     let step_idx = Rc::new(RefCell::new(0usize));
@@ -254,6 +313,7 @@ fn main() {
     glib::timeout_add_local(Duration::from_millis(240), move || {
         let idx = *step_idx.borrow();
         if idx >= steps.len() {
+            p_loop.set_panel_opacity(0.99);
             p_loop.close_image_lightbox();
             media_done.shutdown();
             println!("Gallery complete!");
@@ -265,10 +325,17 @@ fn main() {
             (steps[idx].1)(&p_loop);
             *cap = true;
         } else {
+            if steps[idx].0 == "01_clipboard.png" {
+                println!("Clipboard filter pill heights: {:?}", p_loop.filter_pill_heights());
+            } else if steps[idx].0 == "03_gif.png" {
+                println!("GIF sub-tab heights: {:?}", p_loop.gif_subtab_heights());
+            }
             if steps[idx].0 == "10_image_lightbox.png" {
                 let lb_win = p_loop.image_lightbox_window();
                 capture_window(&lb_win, &out_dir.join(steps[idx].0));
                 p_loop.close_image_lightbox();
+            } else if steps[idx].0 == "13_panel_opacity.png" {
+                capture_window_with_backdrop(&p_loop.window, &out_dir.join(steps[idx].0), true);
             } else {
                 capture_window(&p_loop.window, &out_dir.join(steps[idx].0));
             }

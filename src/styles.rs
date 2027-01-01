@@ -127,13 +127,14 @@ button.master-tab-btn {
     color: #D0D2D8;
 }
 button.master-tab-btn:hover {
-    background-color: rgba(255, 255, 255, 0.10);
-    border-color: rgba(255, 255, 255, 0.15);
+    background-color: #38393E;
+    border-color: #55575E;
     color: #FFFFFF;
 }
 button.master-tab-btn.active {
-    background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.23), rgba(255, 255, 255, 0.12));
-    border-color: rgba(255, 255, 255, 0.30);
+    background-color: #46484E;
+    background-image: linear-gradient(to bottom, #54565D, #3F4147);
+    border-color: #74767E;
     color: #FFFFFF;
 }
 
@@ -148,20 +149,21 @@ button.header-icon-btn {
     padding: 0px;
 }
 button.header-icon-btn:hover {
-    background-color: rgba(255, 255, 255, 0.10);
-    border-color: rgba(255, 255, 255, 0.16);
+    background-color: #38393E;
+    border-color: #55575E;
 }
 button.header-icon-btn.active {
-    background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.23), rgba(255, 255, 255, 0.12));
-    border-color: rgba(255, 255, 255, 0.30);
+    background-color: #46484E;
+    background-image: linear-gradient(to bottom, #54565D, #3F4147);
+    border-color: #74767E;
 }
 button.header-icon-btn.keep-active {
-    background-color: rgba(106, 204, 251, 0.18);
-    border-color: rgba(106, 204, 251, 0.48);
+    background-color: #1D3340;
+    border-color: #4D98BE;
 }
 button.header-icon-btn.paused {
-    background-color: rgba(255, 255, 255, 0.08);
-    border-color: rgba(255, 255, 255, 0.20);
+    background-color: #2B2C30;
+    border-color: #52545A;
 }
 
 .header-sep {
@@ -172,14 +174,14 @@ button.header-icon-btn.paused {
 
 /* ── Search Input (Recessed Graphite Glass Well — subtle #858484 gray rim) ── */
 .search-box {
-    background-color: rgba(20, 21, 23, 0.94);
-    border: 1px solid rgba(133, 132, 132, 0.72);
+    background-color: #141517;
+    border: 1px solid #5B5B5E;
     border-radius: 9px;
     min-height: 34px;
     padding: 0px 8px 0px 12px;
 }
 .search-box.focused {
-    background-color: rgba(18, 19, 21, 0.97);
+    background-color: #121315;
     border-color: #858484;
 }
 entry.search-input {
@@ -193,7 +195,7 @@ entry.search-input {
     min-height: 22px;
 }
 entry.search-input selection {
-    background-color: rgba(106, 204, 251, 0.35);
+    background-color: #2C546B;
     color: #FFFFFF;
 }
 button.search-clear-btn {
@@ -205,14 +207,14 @@ button.search-clear-btn {
     border-radius: 6px;
 }
 button.search-clear-btn:hover {
-    background-color: rgba(255, 255, 255, 0.14);
+    background-color: #38393E;
 }
 
 /* ── Drawer Inputs, SpinButtons & ComboBoxes ── */
 entry.drawer-input, combobox.drawer-combo button.combo {
     background-color: #191A1C;
     background-image: none;
-    border: 1px solid rgba(255, 255, 255, 0.24);
+    border: 1px solid #525356;
     border-radius: 8px;
     color: #F4F4F6;
     font-size: 11px;
@@ -222,7 +224,7 @@ entry.drawer-input, combobox.drawer-combo button.combo {
 spinbutton.drawer-spin {
     background-color: #191A1C;
     background-image: none;
-    border: 1px solid rgba(255, 255, 255, 0.24);
+    border: 1px solid #525356;
     border-radius: 8px;
     color: #F4F4F6;
     font-size: 11px;
@@ -243,20 +245,20 @@ entry.drawer-input:focus, spinbutton.drawer-spin:focus, combobox.drawer-combo bu
     border-color: #6ACCFB;
 }
 entry.custom-sep-input {
-    border: 1px solid rgba(133, 132, 132, 0.72);
+    border: 1px solid #5B5B5E;
 }
 spinbutton.drawer-spin button {
     background-color: transparent;
     background-image: none;
     border: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.12);
+    border-left: 1px solid #38393D;
     color: #DCDDE2;
     min-width: 20px;
     min-height: 20px;
     padding: 0px 3px;
 }
 spinbutton.drawer-spin button:hover {
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: #34353A;
     color: #FFFFFF;
 }
 
@@ -269,7 +271,7 @@ textview.drawer-editor, textview.drawer-editor text {
 }
 scrolledwindow.drawer-editor-wrap {
     background-color: #232427;
-    border: 1px solid rgba(255, 255, 255, 0.26);
+    border: 1px solid #56575B;
     border-radius: 12px;
     padding: 8px;
 }
@@ -282,14 +284,14 @@ textview.dump-preview, textview.dump-preview text {
 }
 scrolledwindow.dump-preview-wrap {
     background-color: #1D1E20;
-    border: 1px solid rgba(255, 255, 255, 0.24);
+    border: 1px solid #525357;
     border-radius: 10px;
     padding: 6px 8px;
 }
 
 /* ── Sub-filter Full-Rounded Monochrome Glass Pills (exact #484848 unselected rim) ── */
 button.filter-pill {
-    background-color: rgba(255, 255, 255, 0.04);
+    background-color: #26272A;
     background-image: none;
     border: 1px solid #484848;
     border-radius: 10px;
@@ -301,7 +303,7 @@ button.filter-pill {
     min-width: 0px;
 }
 button.filter-pill:hover {
-    background-color: rgba(255, 255, 255, 0.11);
+    background-color: #343539;
     border-color: #6C6C70;
     color: #FFFFFF;
 }
@@ -311,10 +313,40 @@ button.filter-pill.active {
     color: #111113;
     font-weight: 600;
 }
-button.pill-arrow {
-    background-color: rgba(255, 255, 255, 0.06);
+button.gif-mode-pill {
+    background-color: #27282B;
     background-image: none;
-    border: 1px solid rgba(255, 255, 255, 0.18);
+    border: 1px solid #52545A;
+    border-radius: 10px;
+    color: #F0F0F4;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 9px;
+    min-height: 18px;
+    min-width: 0px;
+}
+button.gif-mode-pill:hover {
+    background-color: #35363A;
+    border-color: #6C6E75;
+    color: #FFFFFF;
+}
+button.gif-add-btn {
+    background-color: #27282B;
+    background-image: none;
+    border: 1px solid #52545A;
+    border-radius: 10px;
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0px;
+}
+button.gif-add-btn:hover {
+    background-color: #35363A;
+    border-color: #6C6E75;
+}
+button.pill-arrow {
+    background-color: #2B2C30;
+    background-image: none;
+    border: 1px solid #525459;
     border-radius: 8px;
     color: #DCDCE0;
     font-size: 12px;
@@ -324,8 +356,8 @@ button.pill-arrow {
     padding: 0px;
 }
 button.pill-arrow:hover {
-    background-color: rgba(255, 255, 255, 0.14);
-    border-color: rgba(255, 255, 255, 0.34);
+    background-color: #3A3B40;
+    border-color: #74767E;
     color: #FFFFFF;
 }
 
@@ -345,9 +377,9 @@ button.primary-btn:hover {
     background-color: #86DAFF;
 }
 button.primary-btn:disabled {
-    background-color: rgba(106, 204, 251, 0.28);
-    border-color: rgba(106, 204, 251, 0.25);
-    color: rgba(255, 255, 255, 0.40);
+    background-color: #2A3E4A;
+    border-color: #385566;
+    color: #6E8A99;
 }
 
 button.white-btn {
@@ -365,9 +397,9 @@ button.white-btn:hover {
     background-color: #FFFFFF;
 }
 button.white-btn:disabled {
-    background-color: rgba(244, 244, 246, 0.24);
-    border-color: rgba(255, 255, 255, 0.16);
-    color: rgba(255, 255, 255, 0.40);
+    background-color: #3A3B40;
+    border-color: #4C4E54;
+    color: #888A92;
 }
 
 button.white-chip-btn {
@@ -386,9 +418,9 @@ button.white-chip-btn:hover {
 }
 
 button.secondary-btn {
-    background-color: transparent;
-    background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.05));
-    border: 1px solid rgba(255, 255, 255, 0.22);
+    background-color: #2D2E32;
+    background-image: linear-gradient(to bottom, #35363A, #28292C);
+    border: 1px solid #54565C;
     border-radius: 10px;
     color: #F4F4F6;
     font-weight: 600;
@@ -397,15 +429,19 @@ button.secondary-btn {
     min-height: 20px;
 }
 button.secondary-btn:hover {
-    background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.19), rgba(255, 255, 255, 0.09));
-    border-color: rgba(255, 255, 255, 0.34);
+    background-color: #3A3B40;
+    background-image: linear-gradient(to bottom, #424348, #313236);
+    border-color: #72747B;
 }
 button.secondary-btn:disabled {
-    opacity: 0.45;
+    background-color: #232427;
+    background-image: none;
+    border-color: #35363B;
+    color: #6E7075;
 }
 
 button.chip-btn {
-    background-color: rgba(255, 255, 255, 0.05);
+    background-color: #27282B;
     background-image: none;
     border: 1px solid #484848;
     border-radius: 11px;
@@ -417,7 +453,7 @@ button.chip-btn {
     min-width: 0px;
 }
 button.chip-btn:hover {
-    background-color: rgba(255, 255, 255, 0.13);
+    background-color: #35363A;
     border-color: #6C6C70;
     color: #FFFFFF;
 }
@@ -428,13 +464,13 @@ button.chip-btn.active {
     font-weight: 600;
 }
 button.chip-btn.danger {
-    background-color: rgba(255, 130, 120, 0.10);
-    border-color: rgba(235, 130, 122, 0.54);
+    background-color: #3A2525;
+    border-color: #A45753;
     color: #FF8E85;
     font-weight: 600;
 }
 button.chip-btn.danger:hover {
-    background-color: rgba(255, 130, 120, 0.22);
+    background-color: #542F2E;
     border-color: #FF9A92;
     color: #FFFFFF;
 }
@@ -450,7 +486,7 @@ button.chip-btn.danger:hover {
 }
 
 button.danger-btn {
-    background-color: rgba(45, 33, 33, 0.90);
+    background-color: #2D2121;
     background-image: none;
     border: 1px solid #E5837B;
     border-radius: 9px;
@@ -461,7 +497,7 @@ button.danger-btn {
     min-height: 20px;
 }
 button.danger-btn:hover {
-    background-color: rgba(235, 115, 108, 0.22);
+    background-color: #4A2B2B;
     border-color: #FFABA3;
     color: #FFFFFF;
 }
@@ -481,44 +517,44 @@ button.link-btn:hover {
 
 /* ── Card Action Icon Buttons ── */
 button.card-action-btn {
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: #323337;
     background-image: none;
-    border: 1px solid rgba(255, 255, 255, 0.24);
+    border: 1px solid #5C5E64;
     border-radius: 7px;
     min-width: 24px;
     min-height: 24px;
     padding: 0px;
 }
 button.card-action-btn:hover {
-    background-color: rgba(255, 255, 255, 0.18);
-    border-color: rgba(255, 255, 255, 0.42);
+    background-color: #45464B;
+    border-color: #82848B;
 }
 button.card-action-btn.pinned {
-    background-color: rgba(245, 183, 73, 0.18);
-    border-color: rgba(245, 183, 73, 0.50);
+    background-color: #4A3E24;
+    border-color: #B68C3B;
 }
 button.card-action-btn.danger:hover {
-    background-color: rgba(255, 122, 115, 0.24);
-    border-color: rgba(255, 138, 130, 0.62);
+    background-color: #5A3130;
+    border-color: #D86B64;
 }
 
 /* ── Layered Liquid-Graphite Clipboard Cards ── */
 .clipboard-card {
     background-image: linear-gradient(135deg, #2E2F32 0%, #27282A 55%, #252628 100%);
-    border: 1px solid rgba(255, 255, 255, 0.19);
+    border: 1px solid #4E5054;
     border-radius: 12px;
 }
 .clipboard-card:hover {
     background-image: linear-gradient(135deg, #3B3C3F 0%, #2F3033 100%);
-    border-color: rgba(255, 255, 255, 0.34);
+    border-color: #6E7075;
 }
 .clipboard-card.highlighted {
     background-image: linear-gradient(135deg, #5A5B5D 0%, #464749 48%, #4B4C4F 100%);
-    border-color: rgba(255, 255, 255, 0.62);
+    border-color: #A6A7AA;
 }
 .clipboard-card.multi-selected {
     background-image: linear-gradient(135deg, #545557 0%, #424346 100%);
-    border-color: rgba(255, 255, 255, 0.56);
+    border-color: #98999C;
 }
 .clipboard-card.highlighted label.meta-label,
 .clipboard-card.multi-selected label.meta-label {
@@ -553,7 +589,7 @@ label.card-dim {
 button.emoji-tile {
     background-color: #232426;
     background-image: none;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid #393A3E;
     border-radius: 9px;
     padding: 2px;
     font-size: 10px;
@@ -568,7 +604,7 @@ button.emoji-tile:hover, button.emoji-tile.kb-focused {
 
 button.kaomoji-tile {
     background-image: linear-gradient(to bottom, #292A2D, #222325);
-    border: 1px solid rgba(255, 255, 255, 0.17);
+    border: 1px solid #4A4C50;
     border-radius: 10px;
     color: #F4F4F6;
     font-family: "DejaVu Sans", "Liberation Sans", sans-serif;
@@ -584,7 +620,7 @@ button.kaomoji-tile:hover, button.kaomoji-tile.kb-focused {
 
 button.ascii-art-tile {
     background-image: linear-gradient(to bottom, #292A2D, #222325);
-    border: 1px solid rgba(255, 255, 255, 0.18);
+    border: 1px solid #4C4E52;
     border-radius: 10px;
     color: #F4F4F6;
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
@@ -600,7 +636,7 @@ button.ascii-art-tile:hover, button.ascii-art-tile.kb-focused {
 
 button.symbol-tile {
     background-image: linear-gradient(to bottom, #28292B, #222325);
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    border: 1px solid #484A4E;
     border-radius: 9px;
     color: #F4F4F6;
     font-family: "DejaVu Sans", "FreeSans", sans-serif;
@@ -618,8 +654,8 @@ button.symbol-tile:hover, button.symbol-tile.kb-focused {
 
 /* ── Selection & Queue Bars ── */
 .selection-bar {
-    background-image: linear-gradient(to right, rgba(88, 89, 92, 0.90), rgba(72, 73, 76, 0.88), rgba(64, 65, 68, 0.88));
-    border: 1px solid rgba(255, 255, 255, 0.34);
+    background-image: linear-gradient(to right, #545558, #454649, #3E3F42);
+    border: 1px solid #76787D;
     border-radius: 9px;
     padding: 3px 6px 3px 10px;
     min-height: 26px;
@@ -631,7 +667,7 @@ button.symbol-tile:hover, button.symbol-tile.kb-focused {
 
 .settings-section {
     background-image: linear-gradient(to bottom, #28292B, #212224);
-    border: 1px solid rgba(255, 255, 255, 0.19);
+    border: 1px solid #4C4E52;
     border-radius: 11px;
     padding: 7px 10px;
 }
@@ -645,8 +681,8 @@ label.section-title {
 
 /* ── Content-Type Micro Badges ── */
 label.type-badge {
-    background-color: rgba(110, 175, 215, 0.22);
-    border: 1px solid rgba(130, 195, 235, 0.36);
+    background-color: #2D4351;
+    border: 1px solid #4E728A;
     color: #C2E6FA;
     border-radius: 6px;
     padding: 1px 7px;
@@ -654,13 +690,13 @@ label.type-badge {
     font-weight: 600;
 }
 label.type-badge.kind-url {
-    background-color: rgba(255, 255, 255, 0.09);
-    border-color: rgba(255, 255, 255, 0.22);
+    background-color: #37383C;
+    border-color: #5A5C61;
     color: #EFEFF2;
 }
 label.type-badge.kind-label {
-    background-color: rgba(255, 255, 255, 0.10);
-    border-color: rgba(255, 255, 255, 0.24);
+    background-color: #393A3E;
+    border-color: #5E6066;
     color: #F2F2F5;
 }
 
@@ -672,8 +708,8 @@ label.index-badge {
     color: #E2E3E8;
     font-size: 11px;
     font-weight: 500;
-    background-color: rgba(255, 255, 255, 0.07);
-    border: 1px solid rgba(255, 255, 255, 0.18);
+    background-color: #333438;
+    border: 1px solid #505257;
     border-radius: 6px;
     padding: 1px 6px;
     min-width: 14px;
@@ -688,8 +724,8 @@ label.footer-hint {
 }
 label.toast-label {
     color: #F4F4F6;
-    background-color: rgba(255, 255, 255, 0.07);
-    border: 1px solid rgba(255, 255, 255, 0.24);
+    background-color: #242529;
+    border: 1px solid #4E5056;
     border-radius: 7px;
     padding: 2px 10px;
     font-size: 11px;
@@ -732,7 +768,7 @@ scrollbar.horizontal slider {
 scale trough {
     min-height: 4px;
     border-radius: 2px;
-    background-color: rgba(255, 255, 255, 0.22);
+    background-color: #4A4C50;
 }
 scale highlight {
     min-height: 4px;
@@ -754,7 +790,7 @@ scale slider:hover {
 /* ── Frosted Context Menu & Combo Popups ── */
 menu {
     background-color: #28292B;
-    border: 1px solid rgba(255, 255, 255, 0.26);
+    border: 1px solid #5C5E63;
     border-radius: 11px;
     padding: 5px;
     color: #F4F4F6;
@@ -766,20 +802,20 @@ menu menuitem {
     color: #F4F4F6;
 }
 menu menuitem:hover {
-    background-color: rgba(255, 255, 255, 0.18);
+    background-color: #484A4F;
     color: #FFFFFF;
 }
 menu menuitem.danger-menu-item label {
     color: #FF8E85;
 }
 menu menuitem.danger-menu-item:hover {
-    background-color: rgba(255, 126, 117, 0.18);
+    background-color: #4F2F2E;
 }
 menu menuitem.danger-menu-item:hover label {
     color: #FFB4AE;
 }
 menu separator {
-    background-color: rgba(255, 255, 255, 0.16);
+    background-color: #45474B;
     min-height: 1px;
     margin: 4px 8px;
 }
@@ -893,7 +929,7 @@ impl ToggleSwitch {
             if is_on {
                 cr.set_source_rgba(126.0 / 255.0, 214.0 / 255.0, 1.0, 1.0);
             } else {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 98.0 / 255.0);
+                cr.set_source_rgba(108.0 / 255.0, 109.0 / 255.0, 114.0 / 255.0, 1.0);
             }
             cr.set_line_width(1.15);
             let _ = cr.stroke();

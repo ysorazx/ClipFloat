@@ -15,14 +15,19 @@ use clipfloat::classifier::{
 };
 use clipfloat::config::{
     decode_escape_separator, encode_escape_separator, format_hotkey_label, ClipFloatConfig,
+    GifRecord, CURRENT_CONFIG_VERSION,
 };
-use clipfloat::daemon::{file_uri_to_local_path, load_image_file_as_png, resolve_image_capture};
+use clipfloat::daemon::{
+    file_uri_to_local_path, load_image_file_as_png, resolve_image_capture,
+    run_startup_update_flow, should_run_startup_update_check, StartupUpdateOutcome,
+};
 use clipfloat::expressions_data::{emoji_to_twemoji_codepoint, EXPRESSIONS};
 use clipfloat::hotkey_manager::{format_gvariant_str_list, parse_gvariant_str_list};
 use clipfloat::icons::render_svg_pixbuf_2x;
 use clipfloat::media_loader::{parse_giphy_public_html, parse_klipy_public_html};
 use clipfloat::storage::ClipboardStore;
-use clipfloat::updater::{parse_commits_atom, safe_extract_tarball};
+use clipfloat::uninstall::{perform_uninstall, UninstallPaths};
+use clipfloat::updater::{parse_commits_atom, safe_extract_tarball, UpdateCheckResult};
 use clipfloat::x11_bridge::{compute_popup_position, is_matching_app};
 
 fn make_temp_dir(tag: &str) -> PathBuf {
@@ -474,4 +479,466 @@ fn test_x11_positioning_hotkeys_icons_expressions_and_scrapers() {
     let k_res = parse_klipy_public_html(klipy_html, "dance");
     assert_eq!(k_res.len(), 1);
     assert_eq!(k_res[0].title, "Happy Dance");
+}
+
+#[test]
+fn test_r4_default_config_and_migration() {
+    // 1. Fresh default config: auto_update ON, auto_check_updates_on_boot ON, clear_unpinned_on_boot ON
+    let def = ClipFloatConfig::default();
+    assert!(def.auto_update, "auto_update must default to true");
+    assert!(
+        def.auto_check_updates_on_boot,
+        "auto_check_updates_on_boot must default to true"
+    );
+    assert!(
+        def.clear_unpinned_on_boot,
+        "clear_unpinned_on_boot must default to true ('Keep unpinned history across reboots' OFF)"
+    );
+    assert_eq!(def.config_version, CURRENT_CONFIG_VERSION);
+
+    let tmp = make_temp_dir("r4_migration");
+    let cfg_path = tmp.join("config.json");
+
+    // 2. Old pre-v2 config.json lacking config_version, with old defaults + custom user settings
+    let legacy_json = serde_json::json!({
+        "max_history": 250,
+        "max_pinned": 42,
+        "clear_unpinned_on_boot": false,
+        "auto_check_updates_on_boot": false,
+        "auto_update": false,
+        "window_opacity": 0.77,
+        "hotkey": "<Control><Alt>v",
+        "ignored_apps": ["keepassxc", "myvault"],
+        "favorite_gifs": [{
+            "id": "fav-1",
+            "title": "Coding Cat",
+            "preview_url": "https://example.com/cat_prev.gif",
+            "full_url": "https://example.com/cat.gif",
+            "tags": "cat"
+        }]
+    });
+    fs::write(&cfg_path, serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
+
+    let migrated = ClipFloatConfig::load(Some(cfg_path.clone()));
+    assert!(migrated.auto_update);
+    assert!(migrated.auto_check_updates_on_boot);
+    assert!(migrated.clear_unpinned_on_boot);
+    assert_eq!(migrated.config_version, CURRENT_CONFIG_VERSION);
+    assert_eq!(migrated.max_history, 250);
+    assert_eq!(migrated.max_pinned, 42);
+    assert!((migrated.window_opacity - 0.77).abs() < 1e-6);
+    assert_eq!(migrated.hotkey, "<Control><Alt>v");
+    assert_eq!(migrated.ignored_apps, vec!["keepassxc", "myvault"]);
+    assert_eq!(
+        migrated.favorite_gifs,
+        vec![GifRecord {
+            id: "fav-1".to_string(),
+            title: "Coding Cat".to_string(),
+            preview_url: "https://example.com/cat_prev.gif".to_string(),
+            full_url: "https://example.com/cat.gif".to_string(),
+            tags: "cat".to_string(),
+        }]
+    );
+
+    // 3. Subsequent user toggles persist once config_version == CURRENT_CONFIG_VERSION
+    let mut user_edited = ClipFloatConfig::load(Some(cfg_path.clone()));
+    user_edited.auto_update = false;
+    user_edited.clear_unpinned_on_boot = false;
+    user_edited.save().unwrap();
+
+    let reloaded = ClipFloatConfig::load(Some(cfg_path.clone()));
+    assert!(!reloaded.auto_update);
+    assert!(!reloaded.clear_unpinned_on_boot);
+    assert_eq!(reloaded.config_version, CURRENT_CONFIG_VERSION);
+    assert_eq!(reloaded.max_history, 250);
+
+    // 4. Reinstall migration forces new defaults while preserving user settings
+    let reinstalled = ClipFloatConfig::migrate_for_reinstall(Some(cfg_path.clone())).unwrap();
+    assert!(reinstalled.auto_update);
+    assert!(reinstalled.auto_check_updates_on_boot);
+    assert!(reinstalled.clear_unpinned_on_boot);
+    assert_eq!(reinstalled.config_version, CURRENT_CONFIG_VERSION);
+    assert_eq!(reinstalled.max_history, 250);
+    assert_eq!(reinstalled.hotkey, "<Control><Alt>v");
+    assert_eq!(reinstalled.favorite_gifs.len(), 1);
+
+    // 5. Partial / corrupt-field pre-v2 config falls back to from_value_lenient and STILL migrates
+    let corrupt_legacy = serde_json::json!({
+        "max_history": 180,
+        "max_pinned": "not_a_number",
+        "clear_unpinned_on_boot": false,
+        "auto_check_updates_on_boot": false,
+        "auto_update": false,
+        "window_opacity": 0.81,
+        "hotkey": "<Super><Shift>v"
+    });
+    fs::write(&cfg_path, serde_json::to_string(&corrupt_legacy).unwrap()).unwrap();
+
+    let recovered = ClipFloatConfig::load(Some(cfg_path.clone()));
+    assert!(recovered.auto_update);
+    assert!(recovered.auto_check_updates_on_boot);
+    assert!(recovered.clear_unpinned_on_boot);
+    assert_eq!(recovered.config_version, CURRENT_CONFIG_VERSION);
+    assert_eq!(recovered.max_history, 180);
+    assert_eq!(recovered.hotkey, "<Super><Shift>v");
+    assert!((recovered.window_opacity - 0.81).abs() < 1e-6);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_r4_immediate_startup_update_check_and_apply() {
+    let default_cfg = ClipFloatConfig::default();
+
+    // Runs on normal launch even if an old update was applied recently
+    assert!(should_run_startup_update_check(&default_cfg, false, 1.0));
+    assert!(should_run_startup_update_check(
+        &default_cfg,
+        false,
+        f64::INFINITY
+    ));
+    // Skips only on --post-update restart within 45s
+    assert!(!should_run_startup_update_check(&default_cfg, true, 10.0));
+    assert!(!should_run_startup_update_check(&default_cfg, true, 45.0));
+    assert!(should_run_startup_update_check(&default_cfg, true, 46.0));
+
+    let mut off_cfg = ClipFloatConfig::default();
+    off_cfg.auto_update = false;
+    off_cfg.auto_check_updates_on_boot = false;
+    assert!(!should_run_startup_update_check(&off_cfg, false, f64::INFINITY));
+
+    // Immediate startup check + auto-apply when newer release is reported
+    let checked = std::cell::Cell::new(false);
+    let applied_sha = std::cell::RefCell::new(String::new());
+    let t0 = std::time::Instant::now();
+    let outcome = run_startup_update_flow(
+        &default_cfg,
+        false,
+        f64::INFINITY,
+        || {
+            checked.set(true);
+            UpdateCheckResult {
+                ok: true,
+                update_available: true,
+                local_version: "4.0.0".to_string(),
+                local_commit: "1111111".to_string(),
+                remote_commit: "deadbeef1234567890".to_string(),
+                remote_message: "feat: new release".to_string(),
+                remote_date: "2026-12-31".to_string(),
+                error: String::new(),
+            }
+        },
+        |sha| {
+            *applied_sha.borrow_mut() = sha.to_string();
+            (true, "Updated to deadbee".to_string())
+        },
+    );
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed.as_millis() < 500,
+        "startup update check/apply must execute immediately (took {:?})",
+        elapsed
+    );
+    assert!(checked.get());
+    assert_eq!(applied_sha.borrow().as_str(), "deadbeef1234567890");
+    assert_eq!(
+        outcome,
+        StartupUpdateOutcome::UpdateApplied("Updated to deadbee".to_string())
+    );
+
+    // Manual-only when auto_update=false & auto_check_updates_on_boot=true
+    let mut manual_cfg = ClipFloatConfig::default();
+    manual_cfg.auto_update = false;
+    manual_cfg.auto_check_updates_on_boot = true;
+    let applied_manual = std::cell::Cell::new(false);
+    let out_manual = run_startup_update_flow(
+        &manual_cfg,
+        false,
+        f64::INFINITY,
+        || UpdateCheckResult {
+            ok: true,
+            update_available: true,
+            local_version: "4.0.0".to_string(),
+            local_commit: "1111111".to_string(),
+            remote_commit: "cafebabe9999".to_string(),
+            remote_message: "release".to_string(),
+            remote_date: "2026-12-31".to_string(),
+            error: String::new(),
+        },
+        |_| {
+            applied_manual.set(true);
+            (true, String::new())
+        },
+    );
+    assert!(!applied_manual.get());
+    assert_eq!(
+        out_manual,
+        StartupUpdateOutcome::UpdateAvailableManual("cafebabe9999".to_string())
+    );
+
+    // Post-update skip within 45s
+    let out_skip = run_startup_update_flow(
+        &default_cfg,
+        true,
+        5.0,
+        || panic!("check_fn must not run during post-update cooldown"),
+        |_| panic!("apply_fn must not run during post-update cooldown"),
+    );
+    assert_eq!(out_skip, StartupUpdateOutcome::Skipped);
+}
+
+#[test]
+fn test_r3_isolated_uninstall_footprint_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    struct PathGuard(Option<std::ffi::OsString>);
+    impl Drop for PathGuard {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("PATH", v),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+    }
+
+    let tmp = make_temp_dir("r3_uninstall");
+    let home_dir = tmp.join("home");
+    let bin_dir = home_dir.join(".local/bin");
+    let config_home = home_dir.join(".config");
+    let autostart_dir = config_home.join("autostart");
+    let data_dir = home_dir.join(".local/share/clipfloat");
+    let runtime_dir = tmp.join("runtime");
+    let mock_bin = tmp.join("mock_bin");
+    let source_repo = tmp.join("ClipFloat-source-repo");
+
+    for d in [
+        &bin_dir,
+        &autostart_dir,
+        &data_dir,
+        &runtime_dir,
+        &mock_bin,
+        &source_repo,
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::create_dir_all(data_dir.join("blobs")).unwrap();
+    fs::create_dir_all(data_dir.join("gif_cache")).unwrap();
+    fs::create_dir_all(data_dir.join("emoji_cache")).unwrap();
+    fs::create_dir_all(data_dir.join("fonts")).unwrap();
+    fs::create_dir_all(config_home.join("hypr")).unwrap();
+    fs::create_dir_all(config_home.join("sway")).unwrap();
+    fs::create_dir_all(config_home.join("i3")).unwrap();
+    fs::create_dir_all(source_repo.join(".git")).unwrap();
+
+    // Source repo files (MUST remain untouched!)
+    fs::write(source_repo.join("Cargo.toml"), "[package]\nname = \"clipfloat\"\n").unwrap();
+    fs::write(source_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    // Binaries + staging + unrelated user binary
+    fs::write(bin_dir.join("clipfloat"), b"bin").unwrap();
+    fs::write(bin_dir.join("clipfloat-trigger"), b"trig").unwrap();
+    fs::write(bin_dir.join(".clipfloat.new"), b"stage").unwrap();
+    let other_bin = bin_dir.join("unrelated-user-tool");
+    fs::write(&other_bin, b"keep").unwrap();
+
+    // Autostart + unrelated autostart
+    let autostart_file = autostart_dir.join("clipfloat.desktop");
+    fs::write(&autostart_file, "[Desktop Entry]\nName=ClipFloat\n").unwrap();
+    let other_autostart = autostart_dir.join("other-app.desktop");
+    fs::write(&other_autostart, "[Desktop Entry]\nName=OtherApp\n").unwrap();
+
+    // Data dir artifacts
+    for f in [
+        "history.db",
+        "history.db-wal",
+        "history.db-shm",
+        "config.json",
+        ".version.json",
+        "daemon.log",
+        "blobs/img1.png",
+        "gif_cache/cat.gif",
+        "emoji_cache/1f525.png",
+        "fonts/Inter.ttf",
+    ] {
+        fs::write(data_dir.join(f), b"data").unwrap();
+    }
+
+    // Multi-DE hotkey configs containing both ClipFloat and unrelated user entries
+    let kglobal = config_home.join("kglobalshortcutsrc");
+    fs::write(
+        &kglobal,
+        "[kwin]\nSwitch to Desktop 1=Ctrl+F1,none,Switch to Desktop 1\n\n\
+         [clipfloat.desktop]\n_k_friendly_name=ClipFloat\ntoggle=Meta+V,none,Toggle\n\n\
+         [plasmashell]\nactivate=Meta+Space,none,Activate\n",
+    )
+    .unwrap();
+    let khotkey = config_home.join("khotkeysrc");
+    fs::write(
+        &khotkey,
+        "[Data_1]\nName=MyUserShortcut\n\n[Data_ClipFloat]\nCommandURL=clipfloat-trigger toggle\n",
+    )
+    .unwrap();
+    let hypr = config_home.join("hypr/hyprland.conf");
+    fs::write(
+        &hypr,
+        "bind = SUPER, T, exec, kitty\nbind = SUPER, V, exec, ~/.local/bin/clipfloat-trigger toggle\n",
+    )
+    .unwrap();
+    let sway = config_home.join("sway/config");
+    fs::write(
+        &sway,
+        "bindsym $mod+Return exec foot\nbindsym $mod+v exec clipfloat-trigger toggle\n",
+    )
+    .unwrap();
+    let i3 = config_home.join("i3/config");
+    fs::write(
+        &i3,
+        "bindsym $mod+d exec dmenu_run\nbindsym $mod+v exec clipfloat-trigger toggle\n",
+    )
+    .unwrap();
+    let xbind = home_dir.join(".xbindkeysrc");
+    fs::write(
+        &xbind,
+        "\"xterm\"\n  Mod4 + Return\n\"~/.local/bin/clipfloat-trigger toggle\"\n  Mod4 + v\n",
+    )
+    .unwrap();
+
+    // Mock gsettings & xfconf-query scripts logging invocations
+    let cmd_log = tmp.join("hotkey_cmds.log");
+    let fake_gsettings = mock_bin.join("gsettings");
+    fs::write(
+        &fake_gsettings,
+        format!(
+            "#!/bin/sh\n\
+             echo \"gsettings $*\" >> \"{}\"\n\
+             if [ \"$1\" = \"get\" ] && [ \"$3\" = \"custom-keybindings\" ]; then\n\
+               echo \"['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/clipfloat/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/user0/']\"\n\
+             elif [ \"$1\" = \"get\" ] && [ \"$3\" = \"custom-list\" ]; then\n\
+               echo \"['clipfloat-toggle', 'user-slot']\"\n\
+             elif [ \"$1\" = \"get\" ] && [ \"$2\" = \"org.mate.Marco.keybinding-commands\" ] && [ \"$3\" = \"command-10\" ]; then\n\
+               echo \"'/home/u/.local/bin/clipfloat-trigger toggle'\"\n\
+             fi\n\
+             exit 0\n",
+            cmd_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_gsettings, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_xfconf = mock_bin.join("xfconf-query");
+    fs::write(
+        &fake_xfconf,
+        format!(
+            "#!/bin/sh\n\
+             echo \"xfconf-query $*\" >> \"{}\"\n\
+             if echo \"$*\" | grep -q \"\\-l\"; then\n\
+               echo \"/commands/custom/<Super>v clipfloat-trigger toggle\"\n\
+               echo \"/commands/custom/<Super>t xfce4-terminal\"\n\
+             fi\n\
+             exit 0\n",
+            cmd_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_xfconf, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Mock live IPC socket + child process to test stop_running_daemon = true
+    let sock_path = runtime_dir.join("clipfloat.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let mut sleeper = std::process::Command::new("sleep").arg("10").spawn().unwrap();
+    let sleeper_pid = sleeper.id();
+    let sock_clone = sock_path.clone();
+    let ipc_srv = thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for conn in listener.incoming().take(2) {
+            let Ok(mut stream) = conn else { break };
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let _ = reader.read_line(&mut line);
+            if line.trim() == "status" {
+                let _ = writeln!(stream, "running pid={sleeper_pid}");
+            } else if line.trim() == "stop" {
+                let _ = writeln!(stream, "ok");
+                let _ = fs::remove_file(&sock_clone);
+                break;
+            }
+        }
+    });
+
+    let paths = UninstallPaths {
+        bin_dir: bin_dir.clone(),
+        autostart_file: autostart_file.clone(),
+        data_dir: data_dir.clone(),
+        socket_paths: vec![sock_path.clone()],
+        config_home: config_home.clone(),
+        home_dir: home_dir.clone(),
+    };
+
+    let prev_path = std::env::var_os("PATH");
+    let _path_guard = PathGuard(prev_path.clone());
+    let new_path = match prev_path {
+        Some(p) => format!("{}:{}", mock_bin.display(), p.to_string_lossy()),
+        None => mock_bin.to_string_lossy().to_string(),
+    };
+    std::env::set_var("PATH", new_path);
+
+    let report = perform_uninstall(&paths, true);
+    drop(_path_guard);
+    let _ = ipc_srv.join();
+    let _ = sleeper.wait();
+
+    assert!(report.errors.is_empty(), "unexpected errors: {:?}", report.errors);
+    assert!(report.daemon_stopped);
+
+    // Every targeted ClipFloat artifact is gone
+    assert!(!bin_dir.join("clipfloat").exists());
+    assert!(!bin_dir.join("clipfloat-trigger").exists());
+    assert!(!bin_dir.join(".clipfloat.new").exists());
+    assert!(!autostart_file.exists());
+    assert!(!data_dir.exists());
+    assert!(!sock_path.exists());
+
+    // Unrelated user files & source repository remain intact!
+    assert!(other_bin.is_file());
+    assert!(other_autostart.is_file());
+    assert!(source_repo.join("Cargo.toml").is_file());
+    assert!(source_repo.join(".git/HEAD").is_file());
+
+    // Hotkey configs cleaned of ClipFloat while preserving unrelated user entries
+    let kg_after = fs::read_to_string(&kglobal).unwrap();
+    assert!(!kg_after.to_lowercase().contains("clipfloat"));
+    assert!(kg_after.contains("[kwin]"));
+    assert!(kg_after.contains("[plasmashell]"));
+
+    let kh_after = fs::read_to_string(&khotkey).unwrap();
+    assert!(!kh_after.to_lowercase().contains("clipfloat"));
+    assert!(kh_after.contains("MyUserShortcut"));
+
+    let hypr_after = fs::read_to_string(&hypr).unwrap();
+    assert!(!hypr_after.to_lowercase().contains("clipfloat"));
+    assert!(hypr_after.contains("kitty"));
+
+    let sway_after = fs::read_to_string(&sway).unwrap();
+    assert!(!sway_after.to_lowercase().contains("clipfloat"));
+    assert!(sway_after.contains("foot"));
+
+    let i3_after = fs::read_to_string(&i3).unwrap();
+    assert!(!i3_after.to_lowercase().contains("clipfloat"));
+    assert!(i3_after.contains("dmenu_run"));
+
+    let xb_after = fs::read_to_string(&xbind).unwrap();
+    assert!(!xb_after.to_lowercase().contains("clipfloat"));
+    assert!(!xb_after.contains("Mod4 + v"));
+    assert!(xb_after.contains("\"xterm\""));
+    assert!(xb_after.contains("Mod4 + Return"));
+
+    // Mock gsettings / xfconf-query received cleanup calls
+    let logged = fs::read_to_string(&cmd_log).unwrap();
+    assert!(logged.contains("gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings"));
+    assert!(logged.contains("gsettings set org.cinnamon.desktop.keybindings custom-list"));
+    assert!(logged.contains("gsettings reset org.mate.Marco.keybinding-commands command-10"));
+    assert!(logged.contains("xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom/<Super>v -r"));
+
+    let _ = fs::remove_dir_all(&tmp);
 }

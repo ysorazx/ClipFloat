@@ -75,6 +75,9 @@ mv -f "${BIN_DIR}/clipfloat-trigger.new" "${BIN_DIR}/clipfloat-trigger"
 # Remove legacy Python runtime leftovers if upgrading from v3.x
 rm -rf "${DATA_DIR}/app" "${DATA_DIR}/venv"
 
+# Migrate existing config.json to current defaults (auto-updates ON, reboot unpinned wipe ON)
+"${BIN_DIR}/clipfloat" --migrate-config >/dev/null 2>&1 || true
+
 # Record installed version + git commit SHA for HTTPS self-updater
 GIT_SHA=""
 if [ -d "${PROJECT_DIR}/.git" ] && command -v git >/dev/null 2>&1; then

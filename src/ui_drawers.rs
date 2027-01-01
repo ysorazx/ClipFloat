@@ -43,6 +43,19 @@ pub fn attach_scroll_fade(
     inset: f64,
     rgb: (f64, f64, f64),
 ) {
+    attach_scroll_fade_with_opacity(scroll, top_h, bot_h, inset, rgb, Rc::new(|| 1.0));
+}
+
+/// Same as `attach_scroll_fade`, scaling fade alpha by `opacity_fn()` so translucent panel
+/// shells do not receive dark opaque bands across card gaps.
+pub fn attach_scroll_fade_with_opacity(
+    scroll: &gtk::ScrolledWindow,
+    top_h: f64,
+    bot_h: f64,
+    inset: f64,
+    rgb: (f64, f64, f64),
+    opacity_fn: Rc<dyn Fn() -> f64>,
+) {
     let s_draw = scroll.clone();
     let (r, g, b) = (rgb.0 / 255.0, rgb.1 / 255.0, rgb.2 / 255.0);
     connect_draw_after(scroll, move |w_ref, cr| {
@@ -57,13 +70,14 @@ pub fn attach_scroll_fade(
         if w <= inset * 2.0 + 12.0 || h <= inset * 2.0 + 4.0 {
             return;
         }
+        let shell_op = opacity_fn().clamp(0.0, 1.0);
         // Leave the scrollbar gutter and rounded outer border untouched
         let x0 = inset;
         let fade_w = (w - inset - 11.0).max(0.0);
 
         if val > 0.5 {
             let fh = top_h.min((h - inset * 2.0) * 0.25);
-            let alpha = (225.0 / 255.0) * (val / 18.0).min(1.0);
+            let alpha = (225.0 / 255.0) * shell_op * (val / 18.0).min(1.0);
             let grad = cairo::LinearGradient::new(0.0, inset, 0.0, inset + fh);
             grad.add_color_stop_rgba(0.0, r, g, b, alpha);
             grad.add_color_stop_rgba(0.55, r, g, b, alpha * 0.42);
@@ -74,7 +88,7 @@ pub fn attach_scroll_fade(
         }
         if val < mx - 0.5 {
             let fh = bot_h.min((h - inset * 2.0) * 0.25);
-            let alpha = (230.0 / 255.0) * ((mx - val) / 18.0).min(1.0);
+            let alpha = (230.0 / 255.0) * shell_op * ((mx - val) / 18.0).min(1.0);
             let y1 = h - inset;
             let grad = cairo::LinearGradient::new(0.0, y1 - fh, 0.0, y1);
             grad.add_color_stop_rgba(0.0, r, g, b, 0.0);
@@ -715,6 +729,7 @@ pub struct SettingsDrawerCallbacks {
     pub on_restart_after_update: Rc<dyn Fn()>,
     pub on_update_badge_changed: Rc<dyn Fn(bool)>,
     pub on_auto_update_enabled: Rc<dyn Fn()>,
+    pub on_uninstall_requested: Rc<dyn Fn()>,
     pub on_child_popup_toggled: Rc<dyn Fn(bool)>,
 }
 
@@ -770,6 +785,7 @@ pub struct SettingsDrawer {
     check_upd_btn: gtk::Button,
     apply_upd_btn: gtk::Button,
     clear_all_btn: gtk::Button,
+    uninstall_btn: gtk::Button,
     state: Rc<RefCell<SettingsState>>,
 }
 
@@ -1261,6 +1277,25 @@ impl SettingsDrawer {
         sec_about.pack_start(&gh_btn, false, false, 0);
         lay.pack_start(&sec_about, false, false, 0);
 
+        // ── 10. Uninstall ──
+        let sec_uninst = make_section("UNINSTALL");
+        let uninst_desc = gtk::Label::new(Some(
+            "Stops ClipFloat and removes installed binaries, autostart entry, history database, caches, config, IPC socket, and desktop hotkeys (source repositories are never touched).",
+        ));
+        uninst_desc.style_context().add_class("meta-label");
+        uninst_desc.set_xalign(0.0);
+        uninst_desc.set_line_wrap(true);
+        sec_uninst.pack_start(&uninst_desc, false, false, 0);
+
+        let uninstall_btn = gtk::Button::with_label("Uninstall ClipFloat...");
+        uninstall_btn.style_context().add_class("danger-btn");
+        uninstall_btn.set_relief(gtk::ReliefStyle::None);
+        uninstall_btn.set_can_focus(false);
+        uninstall_btn.set_size_request(-1, 32);
+        set_pointer_cursor(&uninstall_btn);
+        sec_uninst.pack_start(&uninstall_btn, false, false, 0);
+        lay.pack_start(&sec_uninst, false, false, 0);
+
         scroll.add(&lay);
         outer.pack_start(&scroll, true, true, 0);
 
@@ -1305,6 +1340,7 @@ impl SettingsDrawer {
             check_upd_btn: check_upd_btn.clone(),
             apply_upd_btn: apply_upd_btn.clone(),
             clear_all_btn: clear_all_btn.clone(),
+            uninstall_btn: uninstall_btn.clone(),
             state: Rc::new(RefCell::new(SettingsState {
                 syncing: false,
                 confirm_clear_all: false,
@@ -1625,8 +1661,26 @@ impl SettingsDrawer {
                 }
             });
         }
+        {
+            let cb = Rc::clone(&drawer.callbacks.on_uninstall_requested);
+            uninstall_btn.connect_clicked(move |_| cb());
+        }
 
         drawer
+    }
+
+    pub fn uninstall_btn(&self) -> gtk::Button {
+        self.uninstall_btn.clone()
+    }
+
+    /// Cancel any debounced background save timers (e.g. before uninstalling so config.json
+    /// cannot be recreated after deletion).
+    pub fn cancel_pending_saves(&self) {
+        let mut st = self.state.borrow_mut();
+        st.opacity_save_gen = st.opacity_save_gen.wrapping_add(1);
+        st.limit_commit_gen = st.limit_commit_gen.wrapping_add(1);
+        st.ignored_save_gen = st.ignored_save_gen.wrapping_add(1);
+        st.gif_key_save_gen = st.gif_key_save_gen.wrapping_add(1);
     }
 
     /// Update only the storage usage summary label without clobbering unapplied combos or typed text.

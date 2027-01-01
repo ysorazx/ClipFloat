@@ -13,6 +13,7 @@ use clipfloat::daemon::{run_daemon, send_ipc_command};
 use clipfloat::hotkey_manager::{
     install_autostart_entry, register_dump_hotkey, register_gnome_hotkey,
 };
+use clipfloat::uninstall::{perform_uninstall, UninstallPaths};
 use clipfloat::updater::{apply_https_update, check_for_updates};
 use clipfloat::VERSION;
 
@@ -34,6 +35,8 @@ fn print_help() {
            --restart                   Restart running daemon cleanly\n  \
            --check-update              Check GitHub (HTTPS, no SSH) for updates\n  \
            --update                    Download, build & install latest ClipFloat over HTTPS\n  \
+           --migrate-config            Migrate existing config.json to current defaults\n  \
+           --uninstall                 Stop daemon and remove ClipFloat from this user account\n  \
            --setup-hotkey [BINDING]    Register desktop popup hotkey (e.g. '<Super>v')\n  \
            --setup-dump-hotkey [BIND]  Register global Quick-Dump hotkey (e.g. '<Super><Alt>v')\n  \
            --setup-autostart           Write ~/.config/autostart/clipfloat.desktop\n  \
@@ -42,7 +45,7 @@ fn print_help() {
     );
 }
 
-fn start_detached() -> i32 {
+fn start_detached(post_update: bool) -> i32 {
     if let Some(existing) = send_ipc_command("status", 300) {
         if existing.starts_with("running") {
             println!("{existing}");
@@ -79,6 +82,9 @@ fn start_detached() -> i32 {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_err));
+    if post_update {
+        cmd.env("CLIPFLOAT_POST_UPDATE", "1");
+    }
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
@@ -118,6 +124,9 @@ fn main() {
     let mut flag_restart = false;
     let mut flag_check_update = false;
     let mut flag_update = false;
+    let mut flag_migrate_config = false;
+    let mut flag_uninstall = false;
+    let mut flag_post_update = false;
     let mut flag_setup_autostart = false;
     let mut flag_show_dump = false;
     let mut setup_hotkey: Option<Option<String>> = None;
@@ -146,6 +155,9 @@ fn main() {
             "--restart" => flag_restart = true,
             "--check-update" => flag_check_update = true,
             "--update" => flag_update = true,
+            "--migrate-config" => flag_migrate_config = true,
+            "--uninstall" => flag_uninstall = true,
+            "--post-update" => flag_post_update = true,
             "--setup-autostart" => flag_setup_autostart = true,
             "--show-dump" => flag_show_dump = true,
             "--setup-hotkey" => {
@@ -206,6 +218,37 @@ fn main() {
         }
     }
 
+    if flag_migrate_config {
+        match ClipFloatConfig::migrate_for_reinstall(None) {
+            Ok(cfg) => {
+                println!(
+                    "Migrated ClipFloat config (v{}, auto_update={}, clear_unpinned_on_boot={}).",
+                    cfg.config_version, cfg.auto_update, cfg.clear_unpinned_on_boot
+                );
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("Failed to migrate config: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if flag_uninstall {
+        let report = perform_uninstall(&UninstallPaths::from_env(), true);
+        println!(
+            "Uninstalled ClipFloat (daemon_stopped={}, removed_files={}, removed_dirs={}, cleaned_hotkeys={}).",
+            report.daemon_stopped,
+            report.removed_files.len(),
+            report.removed_dirs.len(),
+            report.cleaned_hotkeys.len()
+        );
+        for err in &report.errors {
+            eprintln!("Warning: {err}");
+        }
+        std::process::exit(if report.errors.is_empty() { 0 } else { 1 });
+    }
+
     if flag_status {
         if let Some(resp) = send_ipc_command("status", 500) {
             if !resp.is_empty() {
@@ -247,8 +290,10 @@ fn main() {
         if !ok {
             std::process::exit(1);
         }
+        let _ = ClipFloatConfig::migrate_for_reinstall(None);
         let _ = send_ipc_command("stop", 500);
         thread::sleep(Duration::from_millis(300));
+        flag_post_update = true;
         flag_start = true;
     }
 
@@ -270,7 +315,7 @@ fn main() {
     }
 
     if flag_start {
-        std::process::exit(start_detached());
+        std::process::exit(start_detached(flag_post_update));
     }
 
     if flag_paste_next {
@@ -310,6 +355,9 @@ fn main() {
     }
 
     if flag_daemon {
+        if flag_post_update {
+            env::set_var("CLIPFLOAT_POST_UPDATE", "1");
+        }
         std::process::exit(run_daemon(flag_show, flag_show_dump, flag_quick_dump));
     }
 

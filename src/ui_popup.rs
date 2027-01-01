@@ -17,8 +17,9 @@ use crate::storage::{ClipboardItem, ClipboardStore};
 use crate::styles::{cairo_rounded_rect, connect_draw_after, PIN_GOLD};
 use crate::ui_cards::{set_named_cursor, set_pointer_cursor, CardCallbacks, ClipboardCard};
 use crate::ui_drawers::{
-    attach_scroll_fade, DumpDrawer, DumpDrawerCallbacks, EditDrawer, ImageLightboxCallbacks,
-    ImageLightboxWindow, ImagePreviewDrawer, SettingsDrawer, SettingsDrawerCallbacks,
+    attach_scroll_fade_with_opacity, DumpDrawer, DumpDrawerCallbacks, EditDrawer,
+    ImageLightboxCallbacks, ImageLightboxWindow, ImagePreviewDrawer, SettingsDrawer,
+    SettingsDrawerCallbacks,
 };
 use crate::ui_tabs::{
     EmojiTab, ExpressionTabCallbacks, GifTab, GifTabCallbacks, HorizontalPillBar, KaomojiTab,
@@ -53,7 +54,14 @@ fn search_placeholder(tab_idx: usize) -> &'static str {
     }
 }
 
+fn is_x11_gdk_window(gdk_win: &gdk::Window) -> bool {
+    gdk_win.type_().name() == "GdkX11Window"
+}
+
 fn gdk_window_xid(gdk_win: &gdk::Window) -> u64 {
+    if !is_x11_gdk_window(gdk_win) {
+        return 0;
+    }
     unsafe {
         let sym = libc::dlsym(
             libc::RTLD_DEFAULT,
@@ -70,6 +78,9 @@ fn gdk_window_xid(gdk_win: &gdk::Window) -> u64 {
 }
 
 fn gdk_x11_server_time(gdk_win: &gdk::Window) -> u32 {
+    if !is_x11_gdk_window(gdk_win) {
+        return 0;
+    }
     unsafe {
         let sym = libc::dlsym(
             libc::RTLD_DEFAULT,
@@ -85,7 +96,7 @@ fn gdk_x11_server_time(gdk_win: &gdk::Window) -> u32 {
 }
 
 fn gdk_x11_set_user_time(gdk_win: &gdk::Window, ts: u32) {
-    if ts == 0 {
+    if ts == 0 || !is_x11_gdk_window(gdk_win) {
         return;
     }
     unsafe {
@@ -545,22 +556,24 @@ fn paint_liquid_graphite_shell(cr: &cairo::Context, total_w: f64, total_h: f64, 
     let rh = h - 3.5;
     let rad = 16.5;
 
-    // Deep obsidian matte graphite base (RGB 23,24,26)
-    cairo_rounded_rect(cr, rx, ry, rw, rh, rad);
-    cr.set_source_rgba(23.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0, opacity);
-    let _ = cr.fill();
-
-    // Clipped interior studio lighting layers
+    // Clipped interior Liquid Graphite glass layers grouped so body + footer share exact uniform `opacity`
     let _ = cr.save();
     cairo_rounded_rect(cr, rx, ry, rw, rh, rad);
     cr.clip();
 
+    cr.push_group();
+
+    // Deep obsidian matte graphite base (RGB 23,24,26)
+    cairo_rounded_rect(cr, rx, ry, rw, rh, rad);
+    cr.set_source_rgba(23.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0, 1.0);
+    let _ = cr.fill();
+
     // Broad top-left silver-white studio glass bloom
     let broad = cairo::RadialGradient::new(0.0, 0.0, 0.0, 0.0, 0.0, 320.0);
-    broad.add_color_stop_rgba(0.00, 118.0 / 255.0, 119.0 / 255.0, 122.0 / 255.0, (116.0 / 255.0) * opacity);
-    broad.add_color_stop_rgba(0.22, 90.0 / 255.0, 91.0 / 255.0, 94.0 / 255.0, (78.0 / 255.0) * opacity);
-    broad.add_color_stop_rgba(0.48, 56.0 / 255.0, 57.0 / 255.0, 60.0 / 255.0, (40.0 / 255.0) * opacity);
-    broad.add_color_stop_rgba(0.78, 36.0 / 255.0, 37.0 / 255.0, 40.0 / 255.0, (16.0 / 255.0) * opacity);
+    broad.add_color_stop_rgba(0.00, 118.0 / 255.0, 119.0 / 255.0, 122.0 / 255.0, 116.0 / 255.0);
+    broad.add_color_stop_rgba(0.22, 90.0 / 255.0, 91.0 / 255.0, 94.0 / 255.0, 78.0 / 255.0);
+    broad.add_color_stop_rgba(0.48, 56.0 / 255.0, 57.0 / 255.0, 60.0 / 255.0, 40.0 / 255.0);
+    broad.add_color_stop_rgba(0.78, 36.0 / 255.0, 37.0 / 255.0, 40.0 / 255.0, 16.0 / 255.0);
     broad.add_color_stop_rgba(1.00, 23.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0, 0.0);
     cr.rectangle(0.0, 0.0, w, h * 0.72);
     let _ = cr.set_source(&broad);
@@ -568,8 +581,8 @@ fn paint_liquid_graphite_shell(cr: &cairo::Context, total_w: f64, total_h: f64, 
 
     // Concentrated top-left bezel corner frost highlight
     let corner = cairo::RadialGradient::new(6.0, 4.0, 0.0, 6.0, 4.0, 125.0);
-    corner.add_color_stop_rgba(0.00, 172.0 / 255.0, 173.0 / 255.0, 176.0 / 255.0, (84.0 / 255.0) * opacity);
-    corner.add_color_stop_rgba(0.38, 112.0 / 255.0, 113.0 / 255.0, 117.0 / 255.0, (36.0 / 255.0) * opacity);
+    corner.add_color_stop_rgba(0.00, 172.0 / 255.0, 173.0 / 255.0, 176.0 / 255.0, 84.0 / 255.0);
+    corner.add_color_stop_rgba(0.38, 112.0 / 255.0, 113.0 / 255.0, 117.0 / 255.0, 36.0 / 255.0);
     corner.add_color_stop_rgba(1.00, 1.0, 1.0, 1.0, 0.0);
     cr.rectangle(0.0, 0.0, w * 0.65, 145.0);
     let _ = cr.set_source(&corner);
@@ -578,9 +591,9 @@ fn paint_liquid_graphite_shell(cr: &cairo::Context, total_w: f64, total_h: f64, 
     // Subtle header horizontal top gloss (y=0..52)
     let hdr_h = 52.0;
     let hdr_gloss = cairo::LinearGradient::new(0.0, 0.0, w, hdr_h);
-    hdr_gloss.add_color_stop_rgba(0.00, 1.0, 1.0, 1.0, (20.0 / 255.0) * opacity);
-    hdr_gloss.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, (9.0 / 255.0) * opacity);
-    hdr_gloss.add_color_stop_rgba(1.00, 1.0, 1.0, 1.0, (5.0 / 255.0) * opacity);
+    hdr_gloss.add_color_stop_rgba(0.00, 1.0, 1.0, 1.0, 20.0 / 255.0);
+    hdr_gloss.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 9.0 / 255.0);
+    hdr_gloss.add_color_stop_rgba(1.00, 1.0, 1.0, 1.0, 5.0 / 255.0);
     cr.rectangle(0.0, 0.0, w, hdr_h);
     let _ = cr.set_source(&hdr_gloss);
     let _ = cr.fill();
@@ -589,16 +602,16 @@ fn paint_liquid_graphite_shell(cr: &cairo::Context, total_w: f64, total_h: f64, 
     let foot_h = 35.0;
     let foot_y = h - foot_h;
     let foot_grad = cairo::LinearGradient::new(0.0, foot_y, w, h);
-    foot_grad.add_color_stop_rgba(0.00, 30.0 / 255.0, 31.0 / 255.0, 33.0 / 255.0, opacity);
-    foot_grad.add_color_stop_rgba(0.65, 32.0 / 255.0, 33.0 / 255.0, 36.0 / 255.0, opacity);
-    foot_grad.add_color_stop_rgba(1.00, 38.0 / 255.0, 40.0 / 255.0, 43.0 / 255.0, opacity);
+    foot_grad.add_color_stop_rgba(0.00, 30.0 / 255.0, 31.0 / 255.0, 33.0 / 255.0, 1.0);
+    foot_grad.add_color_stop_rgba(0.65, 32.0 / 255.0, 33.0 / 255.0, 36.0 / 255.0, 1.0);
+    foot_grad.add_color_stop_rgba(1.00, 38.0 / 255.0, 40.0 / 255.0, 43.0 / 255.0, 1.0);
     cr.rectangle(0.0, foot_y, w, foot_h);
     let _ = cr.set_source(&foot_grad);
     let _ = cr.fill();
 
     let br_sheen = cairo::RadialGradient::new(w - 14.0, h - 8.0, 0.0, w - 14.0, h - 8.0, 115.0);
-    br_sheen.add_color_stop_rgba(0.00, 1.0, 1.0, 1.0, (24.0 / 255.0) * opacity);
-    br_sheen.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, (8.0 / 255.0) * opacity);
+    br_sheen.add_color_stop_rgba(0.00, 1.0, 1.0, 1.0, 24.0 / 255.0);
+    br_sheen.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, 8.0 / 255.0);
     br_sheen.add_color_stop_rgba(1.00, 1.0, 1.0, 1.0, 0.0);
     cr.rectangle(w * 0.45, h - 115.0, w * 0.55, 115.0);
     let _ = cr.set_source(&br_sheen);
@@ -620,6 +633,9 @@ fn paint_liquid_graphite_shell(cr: &cairo::Context, total_w: f64, total_h: f64, 
     cr.move_to(0.0, foot_y + 0.5);
     cr.line_to(w, foot_y + 0.5);
     let _ = cr.stroke();
+
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint_with_alpha(opacity);
 
     let _ = cr.restore();
 
@@ -693,6 +709,7 @@ pub struct PopupCallbacks {
     pub on_queue_paste_next: Rc<dyn Fn()>,
     pub on_privacy_settings_changed: Rc<dyn Fn()>,
     pub on_auto_update_enabled: Rc<dyn Fn()>,
+    pub on_uninstall_confirmed: Rc<dyn Fn()>,
 }
 
 struct PopupState {
@@ -724,6 +741,7 @@ struct PopupState {
     surface_opacity: f64,
     syncing_search: bool,
     user_resizing: bool,
+    active_uninstall_dialog: Option<gtk::Dialog>,
 }
 
 #[derive(Clone)]
@@ -833,16 +851,19 @@ impl ClipFloatPopup {
             surface_opacity: init_op.clamp(0.60, 1.0),
             syncing_search: false,
             user_resizing: false,
+            active_uninstall_dialog: None,
         }));
 
-        // Paint Liquid Graphite Glass shell directly on top-level window background
-        // (panel-wide translucency is driven cleanly by window.set_opacity(surface_opacity) so
-        // shell + cards + settings sections stay visually uniform without double-blending!)
-        window.set_opacity(init_op.clamp(0.60, 1.0));
+        // Paint Liquid Graphite Glass shell directly on top-level window background.
+        // Keep window.opacity() at 1.0 so foreground cards, pills, GIFs, emojis, text, and controls
+        // remain 100% opaque while ONLY the shell background scales with `surface_opacity`.
+        window.set_opacity(1.0);
+        let st_draw = Rc::clone(&state);
         window.connect_draw(move |win, cr| {
             let w = win.allocated_width() as f64;
             let h = win.allocated_height() as f64;
-            paint_liquid_graphite_shell(cr, w, h, 0.99);
+            let shell_op = st_draw.borrow().surface_opacity.clamp(0.60, 1.0);
+            paint_liquid_graphite_shell(cr, w, h, shell_op);
             glib::Propagation::Proceed
         });
 
@@ -1080,7 +1101,15 @@ impl ClipFloatPopup {
         cards_box.set_valign(gtk::Align::Start);
         cards_scroll.add(&cards_box);
 
-        attach_scroll_fade(&cards_scroll, 18.0, 22.0, 0.0, (25.0, 26.0, 28.0));
+        let st_scroll = Rc::clone(&state);
+        attach_scroll_fade_with_opacity(
+            &cards_scroll,
+            18.0,
+            22.0,
+            0.0,
+            (25.0, 26.0, 28.0),
+            Rc::new(move || st_scroll.borrow().surface_opacity.clamp(0.60, 1.0)),
+        );
         clip_tab.pack_start(&cards_scroll, true, true, 0);
         tab_stack.add_named(&clip_tab, "0");
 
@@ -1245,6 +1274,7 @@ impl ClipFloatPopup {
             let ps_rst = Rc::clone(&popup_slot);
             let ps_bdg = Rc::clone(&popup_slot);
             let ps_au = Rc::clone(&popup_slot);
+            let ps_uninst = Rc::clone(&popup_slot);
             SettingsDrawer::new(
                 Rc::clone(&config),
                 SettingsDrawerCallbacks {
@@ -1267,7 +1297,8 @@ impl ClipFloatPopup {
                         if let Some(p) = ps_op.borrow().as_ref() {
                             let clamped = op.clamp(0.60, 1.0);
                             p.state.borrow_mut().surface_opacity = clamped;
-                            p.window.set_opacity(clamped);
+                            p.window.queue_draw();
+                            p.cards_scroll.queue_draw();
                         }
                     }),
                     on_hotkey_apply: Rc::new(move |b| {
@@ -1303,6 +1334,11 @@ impl ClipFloatPopup {
                     on_auto_update_enabled: Rc::new(move || {
                         if let Some(p) = ps_au.borrow().as_ref() {
                             (p.callbacks.on_auto_update_enabled)();
+                        }
+                    }),
+                    on_uninstall_requested: Rc::new(move || {
+                        if let Some(p) = ps_uninst.borrow().as_ref() {
+                            p.prompt_uninstall_confirmation();
                         }
                     }),
                     on_child_popup_toggled: Rc::clone(&child_popup_cb),
@@ -1897,6 +1933,172 @@ impl ClipFloatPopup {
         self.window.opacity()
     }
 
+    pub fn set_panel_opacity(&self, op: f64) {
+        let clamped = op.clamp(0.60, 1.0);
+        self.state.borrow_mut().surface_opacity = clamped;
+        self.window.queue_draw();
+        self.cards_scroll.queue_draw();
+    }
+
+    pub fn panel_opacity(&self) -> f64 {
+        self.state.borrow().surface_opacity
+    }
+
+    pub fn gif_subtab_heights(&self) -> Vec<i32> {
+        self.gif_tab
+            .subtab_widgets()
+            .into_iter()
+            .filter(|w| w.is_visible())
+            .map(|w| w.allocated_height())
+            .collect()
+    }
+
+    pub fn filter_pill_heights(&self) -> Vec<i32> {
+        self.filter_btns
+            .values()
+            .filter(|b| b.is_visible())
+            .map(|b| b.allocated_height())
+            .collect()
+    }
+
+    pub fn cancel_pending_saves(&self) {
+        self.settings_drawer.cancel_pending_saves();
+    }
+
+    pub fn hide_without_saving(&self) {
+        self.cancel_pending_saves();
+        self.img_lightbox.close_silent();
+        let active_dlg = self.state.borrow_mut().active_uninstall_dialog.take();
+        if let Some(dlg) = active_dlg {
+            dlg.hide();
+            unsafe {
+                dlg.destroy();
+            }
+        }
+        {
+            let mut st = self.state.borrow_mut();
+            st.modal_open = false;
+            st.user_resizing = false;
+            st.curtain_is_shield = false;
+            st.focus_watch_gen = st.focus_watch_gen.wrapping_add(1);
+        }
+        if self.window.is_visible() {
+            self.privacy_curtain.fade_out(false);
+            self.gif_tab.set_animations_active(false);
+            self.dump_drawer.clear_buffers();
+            self.edit_drawer.clear_buffers();
+            self.img_drawer.clear_preview();
+            self.window.hide();
+        }
+    }
+
+    pub fn click_uninstall_btn(&self) {
+        self.settings_drawer.uninstall_btn().clicked();
+    }
+
+    pub fn active_uninstall_dialog(&self) -> Option<gtk::Dialog> {
+        self.state.borrow().active_uninstall_dialog.clone()
+    }
+
+    pub fn respond_uninstall_dialog(&self, resp: gtk::ResponseType) {
+        let dlg_opt = self.state.borrow().active_uninstall_dialog.clone();
+        if let Some(dlg) = dlg_opt {
+            dlg.response(resp);
+        }
+    }
+
+    pub fn prompt_uninstall_confirmation(&self) {
+        let existing_opt = self.state.borrow().active_uninstall_dialog.clone();
+        if let Some(existing) = existing_opt {
+            existing.present();
+            return;
+        }
+        self.state.borrow_mut().modal_open = true;
+        let dialog = gtk::Dialog::with_buttons(
+            Some("Uninstall ClipFloat?"),
+            Some(&self.window),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            &[
+                ("Cancel", gtk::ResponseType::Cancel),
+                ("Uninstall", gtk::ResponseType::Accept),
+            ],
+        );
+        dialog.set_modal(true);
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+
+        if let Some(btn) = dialog.widget_for_response(gtk::ResponseType::Accept) {
+            btn.style_context().add_class("danger-btn");
+        }
+        if let Some(btn) = dialog.widget_for_response(gtk::ResponseType::Cancel) {
+            btn.style_context().add_class("secondary-btn");
+        }
+
+        let area = dialog.content_area();
+        area.set_spacing(8);
+        area.set_margin_start(14);
+        area.set_margin_end(14);
+        area.set_margin_top(12);
+        area.set_margin_bottom(10);
+
+        let title_lbl = gtk::Label::new(Some("Remove ClipFloat from this user account?"));
+        title_lbl.style_context().add_class("card-bold");
+        title_lbl.set_xalign(0.0);
+
+        let body_lbl = gtk::Label::new(Some(
+            "This will stop the running ClipFloat daemon and permanently delete:\n\
+             • Installed binaries (~/.local/bin/clipfloat & clipfloat-trigger)\n\
+             • Autostart entry (clipfloat.desktop)\n\
+             • Clipboard history, pinned items, images, caches & config\n\
+             • IPC socket and registered desktop hotkeys\n\n\
+             Any separate source code repository will remain untouched.",
+        ));
+        body_lbl.style_context().add_class("meta-label");
+        body_lbl.set_xalign(0.0);
+        body_lbl.set_line_wrap(true);
+        body_lbl.set_max_width_chars(46);
+
+        area.pack_start(&title_lbl, false, false, 0);
+        area.pack_start(&body_lbl, false, false, 0);
+
+        self.state.borrow_mut().active_uninstall_dialog = Some(dialog.clone());
+
+        {
+            let p = self.clone();
+            dialog.connect_response(move |dlg, resp| {
+                let was_active = p.state.borrow_mut().active_uninstall_dialog.take().is_some();
+                dlg.hide();
+                unsafe {
+                    dlg.destroy();
+                }
+                if !was_active {
+                    return;
+                }
+                if resp == gtk::ResponseType::Accept {
+                    p.state.borrow_mut().modal_open = false;
+                    (p.callbacks.on_uninstall_confirmed)();
+                } else {
+                    p.finish_modal_and_refocus();
+                }
+            });
+        }
+        {
+            let p = self.clone();
+            dialog.connect_delete_event(move |dlg, _| {
+                let was_active = p.state.borrow_mut().active_uninstall_dialog.take().is_some();
+                dlg.hide();
+                unsafe {
+                    dlg.destroy();
+                }
+                if was_active {
+                    p.finish_modal_and_refocus();
+                }
+                glib::Propagation::Stop
+            });
+        }
+
+        dialog.show_all();
+    }
+
     pub fn is_image_lightbox_visible(&self) -> bool {
         self.img_lightbox.is_visible()
     }
@@ -2363,18 +2565,16 @@ impl ClipFloatPopup {
             });
         }
 
-        // Smooth 110ms fade-in up to user's configured Panel Opacity
+        // Smooth 110ms fade-in to 1.0 (panel opacity only modulates the background shell!)
         let win_fade = self.window.clone();
-        let st_fade = Rc::clone(&self.state);
         let start = Instant::now();
         glib::timeout_add_local(Duration::from_millis(16), move || {
             if !win_fade.is_visible() {
                 return glib::ControlFlow::Break;
             }
-            let target_op = st_fade.borrow().surface_opacity.clamp(0.60, 1.0);
             let t = (start.elapsed().as_secs_f64() * 1000.0 / 110.0).clamp(0.0, 1.0);
             let eased = 1.0 - (1.0 - t).powi(3);
-            win_fade.set_opacity(eased * target_op);
+            win_fade.set_opacity(eased);
             if t >= 1.0 {
                 glib::ControlFlow::Break
             } else {
@@ -2393,6 +2593,13 @@ impl ClipFloatPopup {
     pub fn dismiss(&self) {
         if self.stack.visible_child_name().as_deref() == Some(PAGE_SETTINGS) {
             self.settings_drawer.flush_pending_edits();
+        }
+        let active_dlg = self.state.borrow_mut().active_uninstall_dialog.take();
+        if let Some(dlg) = active_dlg {
+            dlg.hide();
+            unsafe {
+                dlg.destroy();
+            }
         }
         self.img_lightbox.close_silent();
         {

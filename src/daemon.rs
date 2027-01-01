@@ -34,6 +34,7 @@ use crate::media_loader::MediaLoader;
 use crate::storage::{ClipboardItem, ClipboardStore};
 use crate::styles::{cairo_rounded_rect, install_app_css, load_bundled_fonts};
 use crate::ui_popup::{ClipFloatPopup, PopupCallbacks};
+use crate::uninstall::{perform_uninstall, UninstallPaths};
 use crate::updater::{
     apply_https_update, check_for_updates, last_update_applied_age_seconds, UpdateCheckResult,
 };
@@ -708,6 +709,66 @@ fn sha256_hex(prefix: &[u8], payload: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupUpdateOutcome {
+    Skipped,
+    CheckFailed(String),
+    UpToDate(String),
+    UpdateAvailableManual(String),
+    UpdateApplied(String),
+    UpdateApplyFailed(String),
+}
+
+/// Decide whether the daemon should run an update check immediately upon startup.
+/// Skips only when both boot-check and auto-update are disabled, OR immediately after
+/// an in-place auto-update restart (`post_update == true` within 45s of applying).
+pub fn should_run_startup_update_check(
+    cfg: &ClipFloatConfig,
+    post_update: bool,
+    last_applied_age_secs: f64,
+) -> bool {
+    if !(cfg.auto_check_updates_on_boot || cfg.auto_update) {
+        return false;
+    }
+    if post_update && last_applied_age_secs <= 45.0 {
+        return false;
+    }
+    true
+}
+
+/// Execute the startup update check + immediate auto-apply flow with injectable check/apply hooks.
+pub fn run_startup_update_flow<FCheck, FApply>(
+    cfg: &ClipFloatConfig,
+    post_update: bool,
+    last_applied_age_secs: f64,
+    check_fn: FCheck,
+    apply_fn: FApply,
+) -> StartupUpdateOutcome
+where
+    FCheck: FnOnce() -> UpdateCheckResult,
+    FApply: FnOnce(&str) -> (bool, String),
+{
+    if !should_run_startup_update_check(cfg, post_update, last_applied_age_secs) {
+        return StartupUpdateOutcome::Skipped;
+    }
+    let res = check_fn();
+    if !res.ok {
+        return StartupUpdateOutcome::CheckFailed(res.error);
+    }
+    if !res.update_available {
+        return StartupUpdateOutcome::UpToDate(res.remote_commit);
+    }
+    if !cfg.auto_update {
+        return StartupUpdateOutcome::UpdateAvailableManual(res.remote_commit);
+    }
+    let (ok, msg) = apply_fn(&res.remote_commit);
+    if ok {
+        StartupUpdateOutcome::UpdateApplied(msg)
+    } else {
+        StartupUpdateOutcome::UpdateApplyFailed(msg)
+    }
+}
+
 impl ClipFloatDaemon {
     pub fn new() -> Self {
         install_app_css();
@@ -754,6 +815,7 @@ impl ClipFloatDaemon {
             let d_qn = Rc::clone(&daemon_slot);
             let d_pr = Rc::clone(&daemon_slot);
             let d_au = Rc::clone(&daemon_slot);
+            let d_un = Rc::clone(&daemon_slot);
             PopupCallbacks {
                 on_paste_item: Rc::new(move |id| {
                     if let Some(d) = d_pi.borrow().as_ref() {
@@ -847,6 +909,11 @@ impl ClipFloatDaemon {
                 on_auto_update_enabled: Rc::new(move || {
                     if let Some(d) = d_au.borrow().as_ref() {
                         d.schedule_boot_update_check(1);
+                    }
+                }),
+                on_uninstall_confirmed: Rc::new(move || {
+                    if let Some(d) = d_un.borrow().as_ref() {
+                        d.uninstall_and_quit();
                     }
                 }),
             }
@@ -989,17 +1056,18 @@ impl ClipFloatDaemon {
             });
         }
 
-        // Automatic update check on every session/login & reboot (skipped within 45s of update)
+        // Automatic update check immediately on startup (0s delay; skipped only right after
+        // an in-place auto-update restart within 45s to avoid restart loops).
+        let post_update = std::env::var("CLIPFLOAT_POST_UPDATE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+            || std::env::args().any(|a| a == "--post-update");
         let should_check = {
             let cfg = daemon.config.borrow();
-            (cfg.auto_check_updates_on_boot || cfg.auto_update)
-                && last_update_applied_age_seconds() > 45.0
+            should_run_startup_update_check(&cfg, post_update, last_update_applied_age_seconds())
         };
         if should_check {
-            let d = daemon.clone();
-            glib::timeout_add_local_once(Duration::from_secs(5), move || {
-                d.schedule_boot_update_check(1);
-            });
+            daemon.schedule_boot_update_check(1);
         }
 
         // Periodic 4-hour background update check
@@ -1087,6 +1155,9 @@ impl ClipFloatDaemon {
         let Some(gdk_win) = self.popup.window.window() else {
             return 0;
         };
+        if gdk_win.type_().name() != "GdkX11Window" {
+            return 0;
+        }
         unsafe {
             let sym = libc::dlsym(
                 libc::RTLD_DEFAULT,
@@ -1364,7 +1435,7 @@ impl ClipFloatDaemon {
         let gen = {
             let mut st = self.state.borrow_mut();
             st.empty_restore_gen = st.empty_restore_gen.wrapping_add(1);
-            if Instant::now() < st.ignore_until {
+            if st.shutting_down || Instant::now() < st.ignore_until {
                 return;
             }
             st.clip_timer_gen = st.clip_timer_gen.wrapping_add(1);
@@ -2167,12 +2238,35 @@ impl ClipFloatDaemon {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("clipfloat"));
         let _ = Command::new(exe)
             .arg("--restart")
+            .env("CLIPFLOAT_POST_UPDATE", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
         let d = self.clone();
         glib::timeout_add_local_once(Duration::from_millis(120), move || d.shutdown());
+    }
+
+    pub fn uninstall_and_quit(&self) {
+        self.popup.cancel_pending_saves();
+        {
+            let mut st = self.state.borrow_mut();
+            if st.shutting_down {
+                return;
+            }
+            st.shutting_down = true;
+            st.ipc_stop_flag.store(true, Ordering::SeqCst);
+        }
+        self.popup.hide_without_saving();
+        self.stop_lock_watcher();
+        self.media.shutdown();
+        let ipc_handle = self.state.borrow_mut().ipc_thread.take();
+        if let Some(h) = ipc_handle {
+            let _ = h.join();
+        }
+        let _ = perform_uninstall(&UninstallPaths::from_env(), false);
+        self.x11.borrow_mut().close();
+        gtk::main_quit();
     }
 
     pub fn shutdown(&self) {

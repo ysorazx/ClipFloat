@@ -4,15 +4,43 @@
 set -euo pipefail
 
 BIN_DIR="${HOME}/.local/bin"
-AUTOSTART_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/autostart/clipfloat.desktop"
+CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
+AUTOSTART_FILE="${CONFIG_HOME}/autostart/clipfloat.desktop"
 DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/clipfloat"
+UID_NUM="${UID:-$(id -u)}"
+SOCK_RUNTIME=""
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ]; then
+    SOCK_RUNTIME="${XDG_RUNTIME_DIR}/clipfloat.sock"
+fi
+SOCK_TMP="/tmp/clipfloat-${UID_NUM}.sock"
+
+PURGE=0
+for arg in "$@"; do
+    case "$arg" in
+        --purge) PURGE=1 ;;
+        -h|--help)
+            sed -n '2,3p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [ "${PURGE}" -eq 1 ] && [ -x "${BIN_DIR}/clipfloat" ]; then
+    "${BIN_DIR}/clipfloat" --uninstall || true
+fi
 
 if [ -x "${BIN_DIR}/clipfloat" ]; then
     "${BIN_DIR}/clipfloat" --stop >/dev/null 2>&1 || true
+    sleep 0.2
 fi
 
-# Remove GNOME custom shortcuts cleanly if gsettings is available
+# Fallback / non-purge multi-DE hotkey cleanup
 if command -v gsettings >/dev/null 2>&1; then
+    # GNOME
     CUR="$(gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings 2>/dev/null || true)"
     if [[ "${CUR}" == *"/clipfloat"* ]]; then
         FILTERED="$(echo "${CUR}" \
@@ -20,13 +48,70 @@ if command -v gsettings >/dev/null 2>&1; then
         [ "${FILTERED}" = "[]" ] && FILTERED="@as []"
         gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "${FILTERED}" >/dev/null 2>&1 || true
     fi
+    for p in \
+        "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/clipfloat/" \
+        "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/clipfloat-dump/"; do
+        for k in name command binding; do
+            gsettings reset "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:${p}" "${k}" >/dev/null 2>&1 || true
+        done
+    done
+
+    # Cinnamon
+    CUR_CIN="$(gsettings get org.cinnamon.desktop.keybindings custom-list 2>/dev/null || true)"
+    if [[ "${CUR_CIN}" == *"clipfloat"* ]]; then
+        FILT_CIN="$(echo "${CUR_CIN}" \
+            | sed -E "s|'clipfloat-toggle'(, )?||g; s|'clipfloat-dump'(, )?||g; s|, *\]|]|g")"
+        [ "${FILT_CIN}" = "[]" ] && FILT_CIN="@as []"
+        gsettings set org.cinnamon.desktop.keybindings custom-list "${FILT_CIN}" >/dev/null 2>&1 || true
+    fi
+    for slot in clipfloat-toggle clipfloat-dump; do
+        for k in name command binding; do
+            gsettings reset "org.cinnamon.desktop.keybindings.custom-keybinding:/org/cinnamon/desktop/keybindings/custom-keybindings/${slot}/" "${k}" >/dev/null 2>&1 || true
+        done
+    done
+
+    # MATE
+    for slot in $(seq 1 12); do
+        CMD_VAL="$(gsettings get org.mate.Marco.keybinding-commands "command-${slot}" 2>/dev/null || true)"
+        if [[ "${CMD_VAL,,}" == *"clipfloat"* ]]; then
+            gsettings reset org.mate.Marco.keybinding-commands "command-${slot}" >/dev/null 2>&1 || true
+            gsettings reset org.mate.Marco.global-keybindings "run-command-${slot}" >/dev/null 2>&1 || true
+        fi
+    done
 fi
 
-rm -rf "${DATA_DIR}/app" "${DATA_DIR}/venv"
-rm -f "${BIN_DIR}/clipfloat" "${BIN_DIR}/clipfloat-trigger" "${AUTOSTART_FILE}"
-echo "Removed ClipFloat binaries, hotkeys, and autostart entry."
+# XFCE
+if command -v xfconf-query >/dev/null 2>&1; then
+    while IFS= read -r line; do
+        prop="${line%%[[:space:]]*}"
+        if [ -n "${prop}" ] && [[ "${prop}" == /commands/custom/* ]] && [[ "${line,,}" == *"clipfloat"* ]]; then
+            xfconf-query -c xfce4-keyboard-shortcuts -p "${prop}" -r >/dev/null 2>&1 || true
+        fi
+    done < <(xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom -l -v 2>/dev/null || true)
+fi
 
-if [ "${1:-}" = "--purge" ]; then
+# Line-based WM configs (Hyprland, Sway, i3) if present
+for wm_cfg in \
+    "${CONFIG_HOME}/hypr/hyprland.conf" \
+    "${CONFIG_HOME}/sway/config" \
+    "${CONFIG_HOME}/i3/config"; do
+    if [ -f "${wm_cfg}" ] && grep -qi "clipfloat" "${wm_cfg}" 2>/dev/null; then
+        grep -vi "clipfloat" "${wm_cfg}" > "${wm_cfg}.cf_tmp" || true
+        mv -f "${wm_cfg}.cf_tmp" "${wm_cfg}"
+    fi
+done
+
+# IPC socket cleanup
+[ -n "${SOCK_RUNTIME}" ] && rm -f "${SOCK_RUNTIME}"
+rm -f "${SOCK_TMP}"
+
+rm -rf "${DATA_DIR}/app" "${DATA_DIR}/venv"
+rm -f "${BIN_DIR}/clipfloat" "${BIN_DIR}/clipfloat-trigger" \
+    "${BIN_DIR}"/clipfloat*.new "${BIN_DIR}"/.clipfloat*.new \
+    "${AUTOSTART_FILE}"
+echo "Removed ClipFloat binaries, hotkeys, IPC socket, and autostart entry."
+
+if [ "${PURGE}" -eq 1 ]; then
     rm -rf "${DATA_DIR}"
     echo "Purged all history, caches, and config at ${DATA_DIR}."
 else

@@ -7,6 +7,12 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
+
+fn default_legacy_config_version() -> u32 {
+    0
+}
+
 pub const DEFAULT_IGNORED_APPS: &[&str] = &[
     "keepassxc",
     "1password",
@@ -158,6 +164,8 @@ pub struct ClipFloatConfig {
     pub ignored_apps: Vec<String>,
     pub terminal_apps: Vec<String>,
     pub last_boot_id: String,
+    #[serde(default = "default_legacy_config_version")]
+    pub config_version: u32,
     #[serde(skip)]
     pub path: Option<PathBuf>,
 }
@@ -171,7 +179,7 @@ impl Default for ClipFloatConfig {
             max_item_size_mb: 5.0,
             max_image_cache_mb: 50.0,
             max_gif_cache_mb: 50.0,
-            clear_unpinned_on_boot: false,
+            clear_unpinned_on_boot: true,
             deduplicate: true,
             auto_paste: true,
             paste_delay_ms: 90,
@@ -185,7 +193,7 @@ impl Default for ClipFloatConfig {
             dump_scope: "all".to_string(),
             enable_x11_persistence: true,
             auto_check_updates_on_boot: true,
-            auto_update: false,
+            auto_update: true,
             anti_screenshot: false,
             block_browser_passwords: true,
             auto_clear_unpinned_enabled: false,
@@ -202,6 +210,7 @@ impl Default for ClipFloatConfig {
             ignored_apps: DEFAULT_IGNORED_APPS.iter().map(|s| (*s).to_string()).collect(),
             terminal_apps: DEFAULT_TERMINAL_APPS.iter().map(|s| (*s).to_string()).collect(),
             last_boot_id: String::new(),
+            config_version: CURRENT_CONFIG_VERSION,
             path: None,
         }
     }
@@ -243,8 +252,27 @@ impl ClipFloatConfig {
             Err(_) => Self::from_value_lenient(&raw),
         };
         cfg.path = Some(cfg_path);
-        cfg.sanitize();
+        if cfg.config_version < CURRENT_CONFIG_VERSION {
+            cfg.auto_update = true;
+            cfg.auto_check_updates_on_boot = true;
+            cfg.clear_unpinned_on_boot = true;
+            cfg.config_version = CURRENT_CONFIG_VERSION;
+            cfg.sanitize();
+            let _ = cfg.save();
+        } else {
+            cfg.sanitize();
+        }
         cfg
+    }
+
+    pub fn migrate_for_reinstall(path: Option<PathBuf>) -> std::io::Result<Self> {
+        let mut cfg = Self::load(path);
+        cfg.auto_update = true;
+        cfg.auto_check_updates_on_boot = true;
+        cfg.clear_unpinned_on_boot = true;
+        cfg.config_version = CURRENT_CONFIG_VERSION;
+        cfg.save()?;
+        Ok(cfg)
     }
 
     fn from_value_lenient(val: &Value) -> Self {
@@ -327,6 +355,10 @@ impl ClipFloatConfig {
         cfg.ignored_apps = get_str_vec("ignored_apps", cfg.ignored_apps.clone());
         cfg.terminal_apps = get_str_vec("terminal_apps", cfg.terminal_apps.clone());
         cfg.last_boot_id = get_str("last_boot_id", &cfg.last_boot_id);
+        cfg.config_version = obj
+            .get("config_version")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
         cfg
     }
 

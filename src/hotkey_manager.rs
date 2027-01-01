@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::config::home_dir;
@@ -360,40 +360,281 @@ pub fn register_dump_hotkey(binding: &str, command: Option<&str>) -> (bool, Stri
 }
 
 pub fn unregister_gnome_hotkey() {
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"));
+    let _ = unregister_all_desktop_hotkeys(&home_dir(), &config_home);
+}
+
+fn clean_ini_clipfloat_sections(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let had_trailing_nl = raw.ends_with('\n');
+    let mut out: Vec<&str> = Vec::new();
+    let mut in_clipfloat_section = false;
+    let mut changed = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
+            let sec_inner = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
+            in_clipfloat_section = sec_inner.contains("clipfloat");
+            if in_clipfloat_section {
+                changed = true;
+                continue;
+            }
+            out.push(line);
+            continue;
+        }
+        if in_clipfloat_section {
+            changed = true;
+            continue;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if low.contains("clipfloat-trigger")
+            || low.contains("clipfloat.desktop")
+            || low.contains("clipfloat --")
+        {
+            changed = true;
+            continue;
+        }
+        out.push(line);
+    }
+
+    if !changed {
+        return false;
+    }
+    let mut updated = out.join("\n");
+    if had_trailing_nl && !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    fs::write(path, updated).is_ok()
+}
+
+fn clean_line_based_hotkey_config(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let had_trailing_nl = raw.ends_with('\n');
+    let mut out: Vec<&str> = Vec::new();
+    let mut changed = false;
+    for line in raw.lines() {
+        if line.to_ascii_lowercase().contains("clipfloat") {
+            changed = true;
+            continue;
+        }
+        out.push(line);
+    }
+    if !changed {
+        return false;
+    }
+    let mut updated = out.join("\n");
+    if had_trailing_nl && !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    fs::write(path, updated).is_ok()
+}
+
+fn clean_xbindkeysrc(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let had_trailing_nl = raw.ends_with('\n');
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut changed = false;
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.to_ascii_lowercase().contains("clipfloat") {
+            changed = true;
+            // If this is a command line (non-comment), also consume its paired key line.
+            if !trimmed.starts_with('#') && i + 1 < lines.len() {
+                let next_trimmed = lines[i + 1].trim();
+                if !next_trimmed.is_empty()
+                    && !next_trimmed.starts_with('#')
+                    && !next_trimmed.starts_with('"')
+                {
+                    i += 2;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        out.push(line);
+        i += 1;
+    }
+    if !changed {
+        return false;
+    }
+    let mut updated = out.join("\n");
+    if had_trailing_nl && !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    fs::write(path, updated).is_ok()
+}
+
+pub fn unregister_all_desktop_hotkeys(home_dir: &Path, config_home: &Path) -> Vec<String> {
+    let mut cleaned = Vec::new();
+
     if which("gsettings").is_some() {
+        // 1. GNOME custom keybindings
         let (ok, out) = run_gsettings(&[
             "get",
             "org.gnome.settings-daemon.plugins.media-keys",
             "custom-keybindings",
         ]);
         if ok {
-            let paths: Vec<String> = parse_gvariant_str_list(&out)
-                .into_iter()
-                .filter(|p| p != CUSTOM_BINDING_PATH && p != DUMP_BINDING_PATH)
+            let paths = parse_gvariant_str_list(&out);
+            let filtered: Vec<String> = paths
+                .iter()
+                .filter(|p| {
+                    p.as_str() != CUSTOM_BINDING_PATH
+                        && p.as_str() != DUMP_BINDING_PATH
+                        && !p.contains("/clipfloat")
+                })
+                .cloned()
                 .collect();
-            let formatted = format_gvariant_str_list(&paths);
-            let _ = run_gsettings(&[
-                "set",
-                "org.gnome.settings-daemon.plugins.media-keys",
-                "custom-keybindings",
-                &formatted,
-            ]);
+            if filtered.len() != paths.len() {
+                let formatted = format_gvariant_str_list(&filtered);
+                let (ok_set, _) = run_gsettings(&[
+                    "set",
+                    "org.gnome.settings-daemon.plugins.media-keys",
+                    "custom-keybindings",
+                    &formatted,
+                ]);
+                if ok_set {
+                    cleaned.push("gnome:custom-keybindings".to_string());
+                }
+            }
         }
-        let (ok_c, out_c) = run_gsettings(&["get", "org.cinnamon.desktop.keybindings", "custom-list"]);
+        for binding_path in [CUSTOM_BINDING_PATH, DUMP_BINDING_PATH] {
+            let schema = format!(
+                "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:{binding_path}"
+            );
+            for key in ["name", "command", "binding"] {
+                let _ = run_gsettings(&["reset", &schema, key]);
+            }
+        }
+
+        // 2. Cinnamon custom keybindings
+        let (ok_c, out_c) =
+            run_gsettings(&["get", "org.cinnamon.desktop.keybindings", "custom-list"]);
         if ok_c {
-            let slots: Vec<String> = parse_gvariant_str_list(&out_c)
-                .into_iter()
-                .filter(|s| s != CINNAMON_TOGGLE_ID && s != CINNAMON_DUMP_ID)
+            let slots = parse_gvariant_str_list(&out_c);
+            let filtered: Vec<String> = slots
+                .iter()
+                .filter(|s| {
+                    s.as_str() != CINNAMON_TOGGLE_ID
+                        && s.as_str() != CINNAMON_DUMP_ID
+                        && !s.contains("clipfloat")
+                })
+                .cloned()
                 .collect();
-            let formatted = format_gvariant_str_list(&slots);
-            let _ = run_gsettings(&[
-                "set",
-                "org.cinnamon.desktop.keybindings",
-                "custom-list",
-                &formatted,
-            ]);
+            if filtered.len() != slots.len() {
+                let formatted = format_gvariant_str_list(&filtered);
+                let (ok_set, _) = run_gsettings(&[
+                    "set",
+                    "org.cinnamon.desktop.keybindings",
+                    "custom-list",
+                    &formatted,
+                ]);
+                if ok_set {
+                    cleaned.push("cinnamon:custom-list".to_string());
+                }
+            }
+        }
+        for slot_id in [CINNAMON_TOGGLE_ID, CINNAMON_DUMP_ID] {
+            let schema = format!(
+                "org.cinnamon.desktop.keybindings.custom-keybinding:/org/cinnamon/desktop/keybindings/custom-keybindings/{slot_id}/"
+            );
+            for key in ["name", "command", "binding"] {
+                let _ = run_gsettings(&["reset", &schema, key]);
+            }
+        }
+
+        // 3. MATE Marco keybindings (command-1..=12)
+        for slot in 1..=12u8 {
+            let cmd_key = format!("command-{slot}");
+            let run_key = format!("run-command-{slot}");
+            let (ok_m, out_m) =
+                run_gsettings(&["get", "org.mate.Marco.keybinding-commands", &cmd_key]);
+            if ok_m && out_m.to_ascii_lowercase().contains("clipfloat") {
+                let (r1, _) =
+                    run_gsettings(&["reset", "org.mate.Marco.keybinding-commands", &cmd_key]);
+                let (r2, _) =
+                    run_gsettings(&["reset", "org.mate.Marco.global-keybindings", &run_key]);
+                if r1 || r2 {
+                    cleaned.push(format!("mate:{cmd_key}"));
+                }
+            }
         }
     }
+
+    // 4. XFCE shortcuts via xfconf-query
+    if which("xfconf-query").is_some() {
+        let (ok_x, out_x) = run_cmd(
+            "xfconf-query",
+            &["-c", "xfce4-keyboard-shortcuts", "-p", "/commands/custom", "-l", "-v"],
+        );
+        if ok_x {
+            for line in out_x.lines() {
+                let mut parts = line.split_whitespace();
+                let Some(prop) = parts.next() else {
+                    continue;
+                };
+                if !prop.starts_with("/commands/custom/") {
+                    continue;
+                }
+                if line.to_ascii_lowercase().contains("clipfloat") {
+                    let (ok_r, _) = run_cmd(
+                        "xfconf-query",
+                        &["-c", "xfce4-keyboard-shortcuts", "-p", prop, "-r"],
+                    );
+                    if ok_r {
+                        cleaned.push(format!("xfce:{prop}"));
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. KDE INI configs (strict [Section] boundary tracking, only if file exists)
+    for kde_file in ["kglobalshortcutsrc", "khotkeysrc"] {
+        let path = config_home.join(kde_file);
+        if clean_ini_clipfloat_sections(&path) {
+            cleaned.push(format!("kde:{}", path.display()));
+        }
+    }
+
+    // 6. Hyprland, Sway, i3 configs (only if file exists)
+    for wm_rel in ["hypr/hyprland.conf", "sway/config", "i3/config"] {
+        let path = config_home.join(wm_rel);
+        if clean_line_based_hotkey_config(&path) {
+            cleaned.push(format!("wm:{}", path.display()));
+        }
+    }
+
+    // 7. xbindkeys (only if file exists)
+    let xbind_path = home_dir.join(".xbindkeysrc");
+    if clean_xbindkeysrc(&xbind_path) {
+        cleaned.push(format!("xbindkeys:{}", xbind_path.display()));
+    }
+
+    cleaned
 }
 
 pub fn install_autostart_entry(daemon_cmd: Option<&str>) -> std::io::Result<PathBuf> {
