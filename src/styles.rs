@@ -88,6 +88,8 @@ pub fn install_app_css() {
 }
 
 pub const APP_CSS: &str = r#"
+@define-color placeholder_text_color #DFDFE2;
+
 window, window.background {
     background-color: transparent;
     color: #F4F4F6;
@@ -172,17 +174,19 @@ button.header-icon-btn.paused {
     min-height: 21px;
 }
 
-/* ── Search Input (Recessed Graphite Glass Well — subtle #858484 gray rim) ── */
+/* ── Search Input (Recessed Graphite Glass Well — crisp #909092 rim & subtle studio gradient) ── */
 .search-box {
-    background-color: #141517;
-    border: 1px solid #5B5B5E;
-    border-radius: 9px;
-    min-height: 34px;
+    background-color: #19191B;
+    background-image: linear-gradient(to right, #232326 0%, #19191B 42%, #161719 100%);
+    border: 1px solid #909092;
+    border-radius: 7px;
+    min-height: 29px;
     padding: 0px 8px 0px 12px;
 }
 .search-box.focused {
-    background-color: #121315;
-    border-color: #858484;
+    background-color: #18181A;
+    background-image: linear-gradient(to right, #252528 0%, #19191B 42%, #161719 100%);
+    border-color: #A2A2A6;
 }
 entry.search-input {
     background-color: transparent;
@@ -191,8 +195,8 @@ entry.search-input {
     color: #F4F4F6;
     caret-color: #F4F4F6;
     font-size: 13px;
-    padding: 4px 2px;
-    min-height: 22px;
+    padding: 2px 1px;
+    min-height: 20px;
 }
 entry.search-input selection {
     background-color: #2C546B;

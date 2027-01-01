@@ -45,12 +45,12 @@ const PAGE_IMG_PREVIEW: &str = "img_preview";
 
 fn search_placeholder(tab_idx: usize) -> &'static str {
     match tab_idx {
-        0 => "Search clipboard…",
-        1 => "Search 736 emojis (fire, cat, flag, heart)…",
-        2 => "Search GIFs (cat, laugh, coding, clap)…",
-        3 => "Search kaomojis & ASCII art (cat, sword, shrug, banner)…",
-        4 => "Search symbols (arrow, pi, check, euro)…",
-        _ => "Search…",
+        0 => "Search clipboard...",
+        1 => "Search 736 emojis (fire, cat, flag, heart)...",
+        2 => "Search GIFs (cat, laugh, coding, clap)...",
+        3 => "Search kaomojis & ASCII art (cat, sword, shrug, banner)...",
+        4 => "Search symbols (arrow, pi, check, euro)...",
+        _ => "Search...",
     }
 }
 
@@ -563,48 +563,52 @@ fn paint_liquid_graphite_shell(cr: &cairo::Context, total_w: f64, total_h: f64, 
 
     cr.push_group();
 
-    // Deep obsidian matte graphite base (RGB 23,24,26)
+    // Lifted Liquid-Graphite studio matte base (#202123 top -> #1C1D1F mid -> #1A1B1D lower)
     cairo_rounded_rect(cr, rx, ry, rw, rh, rad);
-    cr.set_source_rgba(23.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0, 1.0);
+    let base_grad = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
+    base_grad.add_color_stop_rgba(0.00, 32.0 / 255.0, 33.0 / 255.0, 35.0 / 255.0, 1.0);
+    base_grad.add_color_stop_rgba(0.45, 29.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0, 1.0);
+    base_grad.add_color_stop_rgba(1.00, 26.0 / 255.0, 27.0 / 255.0, 29.0 / 255.0, 1.0);
+    let _ = cr.set_source(&base_grad);
     let _ = cr.fill();
 
-    // Broad top-left silver-white studio glass bloom
-    let broad = cairo::RadialGradient::new(0.0, 0.0, 0.0, 0.0, 0.0, 320.0);
-    broad.add_color_stop_rgba(0.00, 118.0 / 255.0, 119.0 / 255.0, 122.0 / 255.0, 116.0 / 255.0);
-    broad.add_color_stop_rgba(0.22, 90.0 / 255.0, 91.0 / 255.0, 94.0 / 255.0, 78.0 / 255.0);
-    broad.add_color_stop_rgba(0.48, 56.0 / 255.0, 57.0 / 255.0, 60.0 / 255.0, 40.0 / 255.0);
-    broad.add_color_stop_rgba(0.78, 36.0 / 255.0, 37.0 / 255.0, 40.0 / 255.0, 16.0 / 255.0);
-    broad.add_color_stop_rgba(1.00, 23.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0, 0.0);
-    cr.rectangle(0.0, 0.0, w, h * 0.72);
+    // Broad top-left silver-white studio glass bloom (washes softly across header & left gutter)
+    let broad = cairo::RadialGradient::new(0.0, 0.0, 0.0, 0.0, 0.0, 385.0);
+    broad.add_color_stop_rgba(0.00, 128.0 / 255.0, 129.0 / 255.0, 132.0 / 255.0, 128.0 / 255.0);
+    broad.add_color_stop_rgba(0.24, 96.0 / 255.0, 97.0 / 255.0, 100.0 / 255.0, 86.0 / 255.0);
+    broad.add_color_stop_rgba(0.52, 62.0 / 255.0, 63.0 / 255.0, 66.0 / 255.0, 48.0 / 255.0);
+    broad.add_color_stop_rgba(0.80, 42.0 / 255.0, 43.0 / 255.0, 46.0 / 255.0, 22.0 / 255.0);
+    broad.add_color_stop_rgba(1.00, 29.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0, 0.0);
+    cr.rectangle(0.0, 0.0, w, h * 0.82);
     let _ = cr.set_source(&broad);
     let _ = cr.fill();
 
     // Concentrated top-left bezel corner frost highlight
-    let corner = cairo::RadialGradient::new(6.0, 4.0, 0.0, 6.0, 4.0, 125.0);
-    corner.add_color_stop_rgba(0.00, 172.0 / 255.0, 173.0 / 255.0, 176.0 / 255.0, 84.0 / 255.0);
-    corner.add_color_stop_rgba(0.38, 112.0 / 255.0, 113.0 / 255.0, 117.0 / 255.0, 36.0 / 255.0);
+    let corner = cairo::RadialGradient::new(6.0, 4.0, 0.0, 6.0, 4.0, 135.0);
+    corner.add_color_stop_rgba(0.00, 178.0 / 255.0, 179.0 / 255.0, 182.0 / 255.0, 92.0 / 255.0);
+    corner.add_color_stop_rgba(0.40, 118.0 / 255.0, 119.0 / 255.0, 123.0 / 255.0, 42.0 / 255.0);
     corner.add_color_stop_rgba(1.00, 1.0, 1.0, 1.0, 0.0);
-    cr.rectangle(0.0, 0.0, w * 0.65, 145.0);
+    cr.rectangle(0.0, 0.0, w * 0.70, 155.0);
     let _ = cr.set_source(&corner);
     let _ = cr.fill();
 
     // Subtle header horizontal top gloss (y=0..52)
     let hdr_h = 52.0;
     let hdr_gloss = cairo::LinearGradient::new(0.0, 0.0, w, hdr_h);
-    hdr_gloss.add_color_stop_rgba(0.00, 1.0, 1.0, 1.0, 20.0 / 255.0);
-    hdr_gloss.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 9.0 / 255.0);
-    hdr_gloss.add_color_stop_rgba(1.00, 1.0, 1.0, 1.0, 5.0 / 255.0);
+    hdr_gloss.add_color_stop_rgba(0.00, 1.0, 1.0, 1.0, 26.0 / 255.0);
+    hdr_gloss.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 14.0 / 255.0);
+    hdr_gloss.add_color_stop_rgba(1.00, 1.0, 1.0, 1.0, 8.0 / 255.0);
     cr.rectangle(0.0, 0.0, w, hdr_h);
     let _ = cr.set_source(&hdr_gloss);
     let _ = cr.fill();
 
-    // Footer ambient glass lift (RGB 30..38) + soft bottom-right specular bloom
+    // Footer ambient glass lift (RGB 32..40) + soft bottom-right specular bloom
     let foot_h = 35.0;
     let foot_y = h - foot_h;
     let foot_grad = cairo::LinearGradient::new(0.0, foot_y, w, h);
-    foot_grad.add_color_stop_rgba(0.00, 30.0 / 255.0, 31.0 / 255.0, 33.0 / 255.0, 1.0);
-    foot_grad.add_color_stop_rgba(0.65, 32.0 / 255.0, 33.0 / 255.0, 36.0 / 255.0, 1.0);
-    foot_grad.add_color_stop_rgba(1.00, 38.0 / 255.0, 40.0 / 255.0, 43.0 / 255.0, 1.0);
+    foot_grad.add_color_stop_rgba(0.00, 32.0 / 255.0, 33.0 / 255.0, 35.0 / 255.0, 1.0);
+    foot_grad.add_color_stop_rgba(0.65, 34.0 / 255.0, 35.0 / 255.0, 38.0 / 255.0, 1.0);
+    foot_grad.add_color_stop_rgba(1.00, 40.0 / 255.0, 42.0 / 255.0, 45.0 / 255.0, 1.0);
     cr.rectangle(0.0, foot_y, w, foot_h);
     let _ = cr.set_source(&foot_grad);
     let _ = cr.fill();
@@ -970,10 +974,10 @@ impl ClipFloatPopup {
         let page_main = gtk::Box::new(gtk::Orientation::Vertical, 12);
         page_main.set_margin_top(12);
 
-        // Fluent Search Bar (exact 17px icon, 12px spacing, #858484 subtle gray rim)
-        let search_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        // Fluent Search Bar (exact 17px icon -> 13.5px glyph, 11px spacing, #909092 silver-gray rim)
+        let search_box = gtk::Box::new(gtk::Orientation::Horizontal, 11);
         search_box.style_context().add_class("search-box");
-        let search_ico = svg_gtk_image("search", "#C8C8CC", 17);
+        let search_ico = svg_gtk_image("search", "#EBEBED", 17);
         search_box.pack_start(&search_ico, false, false, 0);
 
         let search = gtk::Entry::new();
@@ -1107,7 +1111,7 @@ impl ClipFloatPopup {
             18.0,
             22.0,
             0.0,
-            (25.0, 26.0, 28.0),
+            (28.0, 29.0, 31.0),
             Rc::new(move || st_scroll.borrow().surface_opacity.clamp(0.60, 1.0)),
         );
         clip_tab.pack_start(&cards_scroll, true, true, 0);
