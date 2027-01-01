@@ -516,6 +516,7 @@ fn verify_r3_settings_uninstall(
         bin_dir: bin_dir.clone(),
         autostart_file: autostart_file.clone(),
         data_dir: data_dir.clone(),
+        extra_dirs: Vec::new(),
         socket_paths: vec![sock_path.clone()],
         config_home: config_home.clone(),
         home_dir: home_dir.clone(),

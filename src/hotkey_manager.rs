@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::config::home_dir;
+use crate::config::{get_install_bin_dir, home_dir};
 use crate::x11_bridge::which;
 
 pub const CUSTOM_BINDING_PATH: &str =
@@ -250,8 +250,8 @@ fn register_mate_custom(slot: u8, command: &str, binding: &str) -> (bool, String
 }
 
 pub fn register_gnome_hotkey(binding: &str, command: Option<&str>) -> (bool, String) {
-    let default_cmd = home_dir()
-        .join(".local/bin/clipfloat-trigger")
+    let default_cmd = get_install_bin_dir()
+        .join("clipfloat-trigger")
         .to_string_lossy()
         .to_string();
     let trigger = command.unwrap_or(&default_cmd);
@@ -312,8 +312,8 @@ pub fn register_gnome_hotkey(binding: &str, command: Option<&str>) -> (bool, Str
 }
 
 pub fn register_dump_hotkey(binding: &str, command: Option<&str>) -> (bool, String) {
-    let default_cmd = home_dir()
-        .join(".local/bin/clipfloat-trigger")
+    let default_cmd = get_install_bin_dir()
+        .join("clipfloat-trigger")
         .to_string_lossy()
         .to_string();
     let trigger = command.unwrap_or(&default_cmd);
@@ -647,7 +647,7 @@ pub fn install_autostart_entry(daemon_cmd: Option<&str>) -> std::io::Result<Path
     let desktop_file = autostart_dir.join("clipfloat.desktop");
     let default_exec = format!(
         "{} --daemon",
-        home_dir().join(".local/bin/clipfloat").to_string_lossy()
+        get_install_bin_dir().join("clipfloat").to_string_lossy()
     );
     let exec_cmd = daemon_cmd.unwrap_or(&default_exec);
     let content = format!(

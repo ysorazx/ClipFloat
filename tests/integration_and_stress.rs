@@ -870,6 +870,7 @@ fn test_r3_isolated_uninstall_footprint_cleanup() {
         bin_dir: bin_dir.clone(),
         autostart_file: autostart_file.clone(),
         data_dir: data_dir.clone(),
+        extra_dirs: Vec::new(),
         socket_paths: vec![sock_path.clone()],
         config_home: config_home.clone(),
         home_dir: home_dir.clone(),
@@ -1023,6 +1024,7 @@ fn test_cmdline_matcher_and_stubborn_legacy_python_daemon_kill() {
         bin_dir: bin_dir.clone(),
         autostart_file: autostart_dir.join("clipfloat.desktop"),
         data_dir: data_dir.clone(),
+        extra_dirs: Vec::new(),
         socket_paths: vec![sock_path.clone()],
         config_home: config_home.clone(),
         home_dir: home_dir.clone(),
@@ -1044,4 +1046,163 @@ fn test_cmdline_matcher_and_stubborn_legacy_python_daemon_kill() {
     assert!(!sock_path.exists());
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_self_install_clean_wipe_legacy_migration_and_self_reinstall() {
+    use clipfloat::self_install::{detect_existing_install, run_self_install, InstallPaths, SelfInstallOptions};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = make_temp_dir("self_install");
+    let home = tmp.join("home");
+    let runtime = tmp.join("runtime");
+    let downloads = tmp.join("downloads");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+    fs::create_dir_all(&downloads).unwrap();
+
+    // Create a fake downloaded standalone binary + optional sibling trigger
+    let fake_dl = downloads.join("ClipFloat-linux-x86_64");
+    let mut fake_elf = vec![0x7f, b'E', b'L', b'F'];
+    fake_elf.extend_from_slice(&[0u8; 2048]);
+    fs::write(&fake_dl, &fake_elf).unwrap();
+    fs::set_permissions(&fake_dl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let paths = InstallPaths::for_isolated_home(&home, runtime.join("clipfloat.sock"));
+
+    // ── A. Seed legacy Python v3.x install + stale ~/.cargo/bin + old ~/.ClipFloat file ──
+    fs::create_dir_all(paths.legacy_data_dir.join("app/clipfloat")).unwrap();
+    fs::create_dir_all(paths.legacy_data_dir.join("venv/bin")).unwrap();
+    fs::create_dir_all(&paths.local_bin_dir).unwrap();
+    fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+    fs::create_dir_all(&paths.clipfloat_home).unwrap();
+
+    fs::write(paths.legacy_data_dir.join("app/.version.json"), r#"{"version":"3.2.0"}"#).unwrap();
+    fs::write(paths.local_bin_dir.join("clipfloat"), "#!/usr/bin/env python3\n").unwrap();
+    fs::write(home.join(".cargo/bin/clipfloat"), b"stale").unwrap();
+    fs::write(paths.clipfloat_home.join("stale_old.txt"), b"wipe-me").unwrap();
+
+    let existing = detect_existing_install(&paths);
+    assert!(existing.found);
+    assert!(existing.is_legacy_python);
+    assert_eq!(existing.version.as_deref(), Some("3.2.0"));
+
+    let opts = SelfInstallOptions {
+        source_exe: Some(fake_dl.clone()),
+        keep_data: false,
+        start_daemon: false,
+        register_hotkeys: false,
+        scan_proc: false,
+        home_filter: Some(home.clone()),
+        paths: paths.clone(),
+    };
+    let mut steps_seen = Vec::new();
+    let rep = run_self_install(&opts, |p| steps_seen.push(p.step_index)).unwrap();
+    assert!(rep.replaced_existing);
+    assert!(!steps_seen.is_empty());
+
+    // Legacy dirs & stale files completely wiped
+    assert!(!paths.legacy_data_dir.exists());
+    assert!(!home.join(".cargo/bin/clipfloat").exists());
+    assert!(!paths.clipfloat_home.join("stale_old.txt").exists());
+
+    // Hidden ~/.ClipFloat structure + executable binaries + ~/.local/bin symlinks
+    assert!(paths.install_bin_dir.join("clipfloat").is_file());
+    assert!(paths.install_bin_dir.join("clipfloat-trigger").is_file());
+    assert_ne!(
+        fs::metadata(paths.install_bin_dir.join("clipfloat"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o111,
+        0
+    );
+    assert_ne!(
+        fs::metadata(paths.install_bin_dir.join("clipfloat-trigger"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o111,
+        0
+    );
+    assert_eq!(
+        fs::read_link(paths.local_bin_dir.join("clipfloat")).unwrap(),
+        paths.install_bin_dir.join("clipfloat")
+    );
+    assert_eq!(
+        fs::read_link(paths.local_bin_dir.join("clipfloat-trigger")).unwrap(),
+        paths.install_bin_dir.join("clipfloat-trigger")
+    );
+    assert!(paths.clipfloat_home.join("config.json").is_file());
+    assert!(paths.clipfloat_home.join(".version.json").is_file());
+    let autostart_txt = fs::read_to_string(&paths.autostart_file).unwrap();
+    assert!(autostart_txt.contains(".ClipFloat/bin/clipfloat --daemon"));
+
+    // ── B. Self-reinstall when source_exe IS ~/.ClipFloat/bin/clipfloat itself! ──
+    let mut self_opts = opts.clone();
+    self_opts.source_exe = Some(paths.install_bin_dir.join("clipfloat"));
+    let rep_self = run_self_install(&self_opts, |_| {}).unwrap();
+    assert!(rep_self.installed_bin.is_file());
+
+    // ── C. --keep-data migration from legacy ~/.local/share/clipfloat -> ~/.ClipFloat ──
+    fs::remove_dir_all(&paths.clipfloat_home).unwrap();
+    fs::create_dir_all(paths.legacy_data_dir.join("blobs")).unwrap();
+    fs::write(paths.legacy_data_dir.join("history.db"), b"fake-sqlite-db").unwrap();
+    fs::write(paths.legacy_data_dir.join("blobs/pinned1.png"), b"png-data").unwrap();
+    fs::write(
+        paths.legacy_data_dir.join("config.json"),
+        r#"{"max_history": 123, "auto_update": false, "clear_unpinned_on_boot": false}"#,
+    )
+    .unwrap();
+
+    let mut mig_opts = opts.clone();
+    mig_opts.keep_data = true;
+    run_self_install(&mig_opts, |_| {}).unwrap();
+
+    assert!(!paths.legacy_data_dir.exists(), "legacy dir should be cleaned after migration");
+    assert_eq!(
+        fs::read(paths.clipfloat_home.join("history.db")).unwrap(),
+        b"fake-sqlite-db"
+    );
+    assert_eq!(
+        fs::read(paths.clipfloat_home.join("blobs/pinned1.png")).unwrap(),
+        b"png-data"
+    );
+    let migrated_cfg = ClipFloatConfig::load(Some(paths.clipfloat_home.join("config.json")));
+    assert_eq!(migrated_cfg.max_history, 123);
+    assert!(migrated_cfg.auto_update);
+    assert!(migrated_cfg.clear_unpinned_on_boot);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_prebuilt_release_binary_verification() {
+    use clipfloat::updater::verify_prebuilt_binary_bytes;
+    use sha2::{Digest, Sha256};
+
+    // Valid ELF >= 1024 bytes
+    let mut good_elf = vec![0x7f, b'E', b'L', b'F'];
+    good_elf.extend_from_slice(&[0x42u8; 2048]);
+    let hex: String = Sha256::digest(&good_elf)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let sha_line = format!("{hex}  ClipFloat-linux-x86_64\n");
+
+    assert!(verify_prebuilt_binary_bytes(&good_elf, &sha_line).is_ok());
+
+    // Reject non-ELF (e.g. HTML 404 page)
+    let html = b"<html>404 Not Found</html>".repeat(80);
+    assert!(verify_prebuilt_binary_bytes(&html, &sha_line).is_err());
+
+    // Reject short payload
+    assert!(verify_prebuilt_binary_bytes(b"\x7fELFshort", &sha_line).is_err());
+
+    // Reject wrong checksum
+    let bad_sha = format!("{}  ClipFloat-linux-x86_64\n", "0".repeat(64));
+    assert!(verify_prebuilt_binary_bytes(&good_elf, &bad_sha).is_err());
+
+    // Reject malformed checksum format
+    assert!(verify_prebuilt_binary_bytes(&good_elf, "not-a-sha256").is_err());
 }

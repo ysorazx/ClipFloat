@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::config::{get_socket_path, home_dir};
+use crate::config::{get_clipfloat_home, get_legacy_data_dir, get_socket_path, home_dir};
 use crate::hotkey_manager::unregister_all_desktop_hotkeys;
 
 #[derive(Debug, Clone)]
@@ -18,6 +18,7 @@ pub struct UninstallPaths {
     pub bin_dir: PathBuf,
     pub autostart_file: PathBuf,
     pub data_dir: PathBuf,
+    pub extra_dirs: Vec<PathBuf>,
     pub socket_paths: Vec<PathBuf>,
     pub config_home: PathBuf,
     pub home_dir: PathBuf,
@@ -30,10 +31,12 @@ impl UninstallPaths {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"));
-        let data_base = env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local").join("share"));
+        let cf_home = get_clipfloat_home();
+        let legacy_data = get_legacy_data_dir();
+        let mut extra_dirs = Vec::new();
+        if legacy_data != cf_home {
+            extra_dirs.push(legacy_data);
+        }
 
         let mut socket_paths = vec![get_socket_path()];
         let uid = unsafe { libc::getuid() };
@@ -45,7 +48,8 @@ impl UninstallPaths {
         Self {
             bin_dir: home.join(".local").join("bin"),
             autostart_file: config_home.join("autostart").join("clipfloat.desktop"),
-            data_dir: data_base.join("clipfloat"),
+            data_dir: cf_home,
+            extra_dirs,
             socket_paths,
             config_home,
             home_dir: home,
@@ -342,6 +346,26 @@ pub fn kill_clipfloat_processes(
     stopped_any
 }
 
+fn make_tree_writable(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(md) = fs::symlink_metadata(root) {
+        if md.file_type().is_symlink() {
+            return;
+        }
+        let mode = md.permissions().mode();
+        if (mode & 0o200) == 0 {
+            let _ = fs::set_permissions(root, fs::Permissions::from_mode(mode | 0o200));
+        }
+        if md.is_dir() {
+            if let Ok(entries) = fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    make_tree_writable(&entry.path());
+                }
+            }
+        }
+    }
+}
+
 fn remove_file_if_present(path: &Path, report: &mut UninstallReport) {
     if fs::symlink_metadata(path).is_err() {
         return;
@@ -363,6 +387,22 @@ pub fn perform_uninstall_with_options(
     stop_running_daemon: bool,
     scan_proc: bool,
     home_filter: Option<&Path>,
+) -> UninstallReport {
+    perform_uninstall_full(
+        paths,
+        stop_running_daemon,
+        scan_proc,
+        home_filter,
+        home_filter.is_none(),
+    )
+}
+
+pub fn perform_uninstall_full(
+    paths: &UninstallPaths,
+    stop_running_daemon: bool,
+    scan_proc: bool,
+    home_filter: Option<&Path>,
+    clean_desktop_hotkeys: bool,
 ) -> UninstallReport {
     let mut report = UninstallReport::default();
 
@@ -393,13 +433,22 @@ pub fn perform_uninstall_with_options(
     // 3. Remove login autostart entry
     remove_file_if_present(&paths.autostart_file, &mut report);
 
-    // 4. Remove data/DB/cache/config/logs/fonts/tray/version/legacy-app/venv directory recursively
-    if fs::symlink_metadata(&paths.data_dir).is_ok() {
-        match fs::remove_dir_all(&paths.data_dir) {
-            Ok(()) => report.removed_dirs.push(paths.data_dir.clone()),
-            Err(e) => report
-                .errors
-                .push(format!("failed to remove {}: {e}", paths.data_dir.display())),
+    // 4. Remove ~/.ClipFloat (and any legacy ~/.local/share/clipfloat) recursively
+    let mut dirs_to_wipe: Vec<&PathBuf> = vec![&paths.data_dir];
+    for extra in &paths.extra_dirs {
+        if extra != &paths.data_dir {
+            dirs_to_wipe.push(extra);
+        }
+    }
+    for dir in dirs_to_wipe {
+        if fs::symlink_metadata(dir).is_ok() {
+            make_tree_writable(dir);
+            match fs::remove_dir_all(dir) {
+                Ok(()) => report.removed_dirs.push(dir.clone()),
+                Err(e) => report
+                    .errors
+                    .push(format!("failed to remove {}: {e}", dir.display())),
+            }
         }
     }
 
@@ -408,8 +457,10 @@ pub fn perform_uninstall_with_options(
         remove_file_if_present(sock, &mut report);
     }
 
-    // 6. Remove registered desktop hotkeys across DEs/WMs
-    report.cleaned_hotkeys = unregister_all_desktop_hotkeys(&paths.home_dir, &paths.config_home);
+    // 6. Remove registered desktop hotkeys across DEs/WMs (skipped in isolated home-scoped runs)
+    if clean_desktop_hotkeys {
+        report.cleaned_hotkeys = unregister_all_desktop_hotkeys(&paths.home_dir, &paths.config_home);
+    }
 
     report
 }

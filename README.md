@@ -100,11 +100,26 @@ On locked-down Linux workstations (like 42 / 1337 school clusters, university la
 
 ---
 
-## How to Install & Run (Clone Anywhere — No `sudo`)
+## How to Install & Run (Single-File Download or Build From Source — No `sudo`)
 
 <img src="https://media.giphy.com/media/JIX9t2j0ZTN9S/200w.gif" width="130" align="right" alt="Hacker Cat Typing" />
 
-### 1. Install (One Command — Works From Any Folder)
+### 1. Fastest Way: Single-File Standalone Download (Zero Rust / Git / Scripts)
+
+Download the single self-installing Linux binary from **GitHub Releases** and run it — no Cargo, Rust, Python, scripts, or `sudo` needed:
+
+```bash
+curl -fL https://github.com/ysorazx/ClipFloat/releases/download/latest/ClipFloat-linux-x86_64 -o ClipFloat
+chmod +x ClipFloat
+./ClipFloat
+```
+
+Running it opens the **Liquid-Graphite Setup Popup**:
+1. Click **Start Installation** — automatically stops & wipes any older installation, creates hidden **`~/.ClipFloat/`** (binaries, history, config, caches & logs), creates clean `~/.local/bin/` symlinks, writes login autostart, registers **`Super + V`** & **`Super + Alt + V`**, and launches the background daemon.
+2. When the **ClipFloat is Ready!** screen appears, press **`Super (Win) + V`** (or click the **`Super (Win) + V`** button) — ClipFloat pops right up at your cursor and the installer automatically closes! Or click **`OK`** to finish right away.
+3. You can safely delete the downloaded `ClipFloat` file afterward. *(Prefer terminal-only install? Run `./ClipFloat --install`.)*
+
+### 2. Build From Source (Clone Anywhere)
 
 Clone into **any directory** (`/tmp`, `~`, `/goinfre`, wherever) and run `./install.sh` — **and boom**:
 
@@ -115,16 +130,16 @@ cd ClipFloat
 ```
 
 What `./install.sh` automatically does (100% user-space, zero `sudo`, protects `$HOME` disk quota):
-1. Builds both optimized Rust release binaries (**`clipfloat`** and **`clipfloat-trigger`**) inside `/tmp/clipfloat-build-$UID` using pinned `Cargo.lock` (`rustc 1.75+` compatible, zero `$HOME` build bloat!).
-2. Atomically installs `~/.local/bin/clipfloat` (~6.8 MB standalone binary with fonts & datasets embedded) and `~/.local/bin/clipfloat-trigger` (~440 KB `< 1 ms` socket wakeup binary), cleaning up any legacy Python files while **100% preserving** your existing `history.db`, blobs, and `config.json`.
-3. Writes `~/.local/share/clipfloat/.version.json` for zero-SSH HTTPS update tracking.
+1. Builds both optimized Rust release binaries (**`clipfloat`** with embedded **`clipfloat-trigger`**) inside `/tmp/clipfloat-build-$UID` using pinned `Cargo.lock` (`rustc 1.75+` compatible, zero `$HOME` build bloat!).
+2. Detects & kills any older ClipFloat process (including legacy Python v1/v2/v3 installs), wipes old artifacts cleanly, and installs into hidden **`~/.ClipFloat/bin/`** with symlinks in **`~/.local/bin/`** (pass `--keep-data` to migrate existing `history.db`, blobs & `config.json`).
+3. Writes `~/.ClipFloat/.version.json` for zero-SSH HTTPS update tracking.
 4. Writes `~/.config/autostart/clipfloat.desktop` so the daemon launches automatically on login.
 5. Auto-detects your desktop environment (**GNOME, Cinnamon, XFCE, MATE**) and registers both global shortcuts cleanly (preserving all your existing shortcuts), or prints exact bindings for **KDE, Hyprland, Sway, i3, bspwm**.
 6. Starts the pure-Rust background daemon immediately — press **`Super + V`** right away!
 
-*(You can safely delete the cloned `ClipFloat/` folder after `./install.sh` finishes — both binaries are completely self-contained!)*
+*(You can safely delete the cloned `ClipFloat/` folder after `./install.sh` finishes — everything lives cleanly inside hidden `~/.ClipFloat/`!)*
 
-### 2. How to Run & Control Manually
+### 3. How to Run & Control Manually
 
 ```bash
 clipfloat --status        # Check live daemon PID, total/unpinned/pinned counts & limit
@@ -135,26 +150,31 @@ clipfloat --toggle        # Open/close the popup at your current mouse position
 clipfloat --quick-dump    # Instantly dump & paste all history (or pop next FIFO Paste Queue item)
 clipfloat --paste-next    # Pop & paste next item in FIFO Paste Queue
 clipfloat --check-update  # Check GitHub over HTTPS for a newer build
-clipfloat --update        # Self-update over HTTPS & restart (no SSH or git needed)
+clipfloat --update        # Self-update over HTTPS & restart (no SSH, git, or Cargo needed!)
+clipfloat --install-gui   # Re-open the guided Liquid-Graphite setup popup
+clipfloat --uninstall     # Stop daemon and completely remove ~/.ClipFloat & hotkeys
 ```
 
-### 3. Updating ClipFloat (No SSH or Git Needed)
+### 4. Updating ClipFloat (No SSH, Git, or Cargo Needed)
 
-- **Inside the app:** ClipFloat **automatically checks for updates on login/reboot and every 4 hours** over public HTTPS (using GitHub REST API with automatic zero-rate-limit Atom feed fallback) and lights up a **cyan notification dot on the top-right of the Settings (`⚙`) icon** when a new build is ready. Open **Settings (`⚙`) → App Updates** to click **Install Update**, or toggle **Auto-install updates automatically** (OFF by default).
+- **Inside the app:** ClipFloat **automatically checks for updates immediately on startup and every 4 hours** over public HTTPS (GitHub REST API + zero-rate-limit Atom fallback), downloads the **SHA-256 verified prebuilt standalone binary** directly from GitHub Releases (falling back to source build if needed), and keeps itself up to date automatically (**Auto-update is ON by default**; toggle anytime in **Settings (`⚙`) → App Updates**).
 - **From any terminal:** Run `clipfloat --update`.
-- Every tarball is strictly validated against path traversal, symlinks, hardlinks, file count (`<= 600`), and size (`<= 60 MB`) before building in `/tmp` and atomically swapping `~/.local/bin/clipfloat` & `clipfloat-trigger`.
 
-### 4. Installer Flags
+### 5. Installer & Build Flags
 
-| Flag | Effect |
+| Command / Flag | Effect |
 | :--- | :--- |
-| `./install.sh` | Build in `/tmp` & install standalone Rust binaries into `~/.local/bin/` |
+| `./ClipFloat` | Launch the guided Liquid-Graphite self-installer popup (single-file download) |
+| `./ClipFloat --install` | Headless CLI self-install into hidden `~/.ClipFloat/` (`--keep-data`, `--no-start`) |
+| `./install.sh` | Build in `/tmp` & install fresh into hidden `~/.ClipFloat/` |
+| `./install.sh --keep-data` | Preserve/migrate existing `history.db`, blobs & `config.json` into `~/.ClipFloat/` |
 | `./install.sh --no-start` | Install without starting the daemon yet |
 | `./install.sh --offline` | Compile offline using locally cached Cargo crates |
+| `./scripts/build-release.sh` | Build standalone single-file `dist/ClipFloat-linux-x86_64` + `.sha256` |
 
 > **KDE / Hyprland / Sway / i3 / Awesome / bspwm:** Bind these two commands:
-> - **Open popup:** `~/.local/bin/clipfloat-trigger toggle`
-> - **Instant Dump All:** `~/.local/bin/clipfloat-trigger quick-dump`
+> - **Open popup:** `~/.ClipFloat/bin/clipfloat-trigger toggle`
+> - **Instant Dump All:** `~/.ClipFloat/bin/clipfloat-trigger quick-dump`
 
 ---
 

@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 # ClipFloat v4.0.0 — Pure-Rust, zero-sudo, cross-distro user-space installer for Linux.
 #
+# Installs ClipFloat cleanly inside hidden ~/.ClipFloat/ (with symlinks in ~/.local/bin/).
 # Automatically detects any older/existing ClipFloat installation (including legacy Python
-# v1.x/v2.x/v3.x or earlier Rust v4.x installs), kills all running ClipFloat daemons/processes,
-# completely wipes the old installation out of existence, and installs fresh from this repo.
+# v1.x/v2.x/v3.x or earlier Rust v4.x installs in ~/.local/share/clipfloat or ~/.ClipFloat),
+# kills all running ClipFloat daemons/processes, wipes the old installation, and installs fresh.
 #
 # Usage:
 #   ./install.sh             Build in /tmp (protects $HOME quota), wipe any older install, install fresh
-#   ./install.sh --keep-data Preserve history.db, blobs, and config.json (still wipes old bins/legacy app/venv)
+#   ./install.sh --keep-data Preserve/migrate history.db, blobs, and config.json into ~/.ClipFloat
 #   ./install.sh --no-start  Install without launching the background daemon
 #   ./install.sh --offline   Build using locally cached Cargo crates only
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
-DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/clipfloat"
-BIN_DIR="${HOME}/.local/bin"
+CF_HOME="${CLIPFLOAT_HOME:-${HOME}/.ClipFloat}"
+INSTALL_BIN_DIR="${CF_HOME}/bin"
+LEGACY_DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/clipfloat"
+LOCAL_BIN_DIR="${HOME}/.local/bin"
 CARGO_BIN_DIR="${HOME}/.cargo/bin"
 AUTOSTART_DIR="${CONFIG_HOME}/autostart"
 AUTOSTART_FILE="${AUTOSTART_DIR}/clipfloat.desktop"
@@ -38,7 +41,7 @@ for arg in "$@"; do
         --offline)   OFFLINE_FLAG="--offline" ;;
         --keep-data) KEEP_DATA=1 ;;
         -h|--help)
-            sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -48,14 +51,12 @@ for arg in "$@"; do
     esac
 done
 
-# Determine whether HOME is the user's real login home or an isolated custom HOME (e.g. test sandbox).
 LOGIN_HOME="$(getent passwd "${UID_NUM}" 2>/dev/null | cut -d: -f6 || true)"
 SCOPED_HOME=""
 if [ -n "${LOGIN_HOME}" ] && [ "${HOME%/}" != "${LOGIN_HOME%/}" ]; then
     SCOPED_HOME="${HOME%/}"
 fi
 
-# Collect this installer's ancestor PIDs so process cleanup never touches ourselves or our parent shell.
 build_protected_pids() {
     local cur="$$"
     local list=" "
@@ -71,7 +72,6 @@ build_protected_pids() {
     echo "${list}"
 }
 
-# Scan /proc for any running ClipFloat process (native Rust daemon/trigger OR legacy Python v1/v2/v3).
 find_running_clipfloat_pids() {
     local protected
     protected="$(build_protected_pids)"
@@ -82,7 +82,6 @@ find_running_clipfloat_pids() {
         case "${protected}" in
             *" ${pid} "*) continue ;;
         esac
-        # Owned by current user only
         local puid=""
         puid="$(stat -c %u "${p}" 2>/dev/null || true)"
         [ "${puid}" = "${UID_NUM}" ] || continue
@@ -94,7 +93,6 @@ find_running_clipfloat_pids() {
         base="$(basename "${argv0}" 2>/dev/null || true)"
         base="${base,,}"
 
-        # Skip shells, build tools, editors, test harnesses, and --uninstall/--stop helpers
         case "${base}" in
             sh|bash|dash|zsh|fish|cargo|rustc|git|grep|rg) continue ;;
             *integration_and_stress*|*ui_interactive_test*) continue ;;
@@ -120,7 +118,6 @@ find_running_clipfloat_pids() {
 
         [ "${matched}" -eq 1 ] || continue
 
-        # If running inside an isolated custom HOME (tests), only match processes for that HOME
         if [ -n "${SCOPED_HOME}" ]; then
             if ! printf '%s\n' "${cmdline}" | grep -qF "${SCOPED_HOME}" && \
                ! tr '\0' '\n' < "${p}/environ" 2>/dev/null | grep -qxF "HOME=${SCOPED_HOME}"; then
@@ -135,14 +132,14 @@ find_running_clipfloat_pids() {
 
 kill_all_running_clipfloat() {
     local main_bin="${1:-}"
-    # 1. Try graceful IPC stop using the freshly built Rust binary (never trust a broken old launcher!)
     if [ -n "${main_bin}" ] && [ -x "${main_bin}" ]; then
         "${main_bin}" --stop >/dev/null 2>&1 || true
-    elif [ -x "${BIN_DIR}/clipfloat" ]; then
-        "${BIN_DIR}/clipfloat" --stop >/dev/null 2>&1 || true
+    elif [ -x "${INSTALL_BIN_DIR}/clipfloat" ]; then
+        "${INSTALL_BIN_DIR}/clipfloat" --stop >/dev/null 2>&1 || true
+    elif [ -x "${LOCAL_BIN_DIR}/clipfloat" ]; then
+        "${LOCAL_BIN_DIR}/clipfloat" --stop >/dev/null 2>&1 || true
     fi
 
-    # Wait briefly for graceful IPC exit
     local waited=0
     local pids
     while [ "${waited}" -lt 8 ]; do
@@ -152,7 +149,6 @@ kill_all_running_clipfloat() {
         waited=$((waited + 1))
     done
 
-    # 2. Send SIGTERM to any remaining ClipFloat processes (including broken legacy Python daemons)
     pids="$(find_running_clipfloat_pids)"
     if [ -n "${pids}" ]; then
         echo "  Terminating running ClipFloat process(es): ${pids//$'\n'/ }..."
@@ -167,7 +163,6 @@ kill_all_running_clipfloat() {
         done
     fi
 
-    # 3. Escalate to SIGKILL for stubborn / frozen daemons
     pids="$(find_running_clipfloat_pids)"
     if [ -n "${pids}" ]; then
         echo "  Force-killing stubborn ClipFloat process(es): ${pids//$'\n'/ }..."
@@ -176,7 +171,6 @@ kill_all_running_clipfloat() {
         sleep 0.2
     fi
 
-    # 4. Remove stale IPC sockets so the fresh daemon always binds cleanly
     if [ -n "${SOCK_RUNTIME}" ]; then
         rm -f "${SOCK_RUNTIME}"
     fi
@@ -215,19 +209,27 @@ detect_existing_installation() {
         reasons+=("running daemon/process(es): ${running_pids//$'\n'/, }")
     fi
 
-    if [ -e "${BIN_DIR}/clipfloat" ]; then
-        if [ -f "${BIN_DIR}/clipfloat" ] && head -c 2 "${BIN_DIR}/clipfloat" 2>/dev/null | grep -q '^#!'; then
-            reasons+=("legacy Python launcher (${BIN_DIR}/clipfloat)")
+    if [ -e "${INSTALL_BIN_DIR}/clipfloat" ] || [ -L "${INSTALL_BIN_DIR}/clipfloat" ]; then
+        reasons+=("existing binary (${INSTALL_BIN_DIR}/clipfloat)")
+    fi
+    if [ -e "${LOCAL_BIN_DIR}/clipfloat" ] || [ -L "${LOCAL_BIN_DIR}/clipfloat" ]; then
+        if [ -f "${LOCAL_BIN_DIR}/clipfloat" ] && [ ! -L "${LOCAL_BIN_DIR}/clipfloat" ] && head -c 2 "${LOCAL_BIN_DIR}/clipfloat" 2>/dev/null | grep -q '^#!'; then
+            reasons+=("legacy Python launcher (${LOCAL_BIN_DIR}/clipfloat)")
         else
-            reasons+=("existing binary (${BIN_DIR}/clipfloat)")
+            reasons+=("existing CLI link/binary (${LOCAL_BIN_DIR}/clipfloat)")
         fi
     fi
-    if [ -e "${BIN_DIR}/clipfloat-trigger" ]; then reasons+=("existing trigger (${BIN_DIR}/clipfloat-trigger)"); fi
+    if [ -e "${LOCAL_BIN_DIR}/clipfloat-trigger" ] || [ -L "${LOCAL_BIN_DIR}/clipfloat-trigger" ]; then
+        reasons+=("existing trigger (${LOCAL_BIN_DIR}/clipfloat-trigger)")
+    fi
     if [ -e "${CARGO_BIN_DIR}/clipfloat" ]; then reasons+=("stale cargo binary (${CARGO_BIN_DIR}/clipfloat)"); fi
     if [ -e "${CARGO_BIN_DIR}/clipfloat-trigger" ]; then reasons+=("stale cargo trigger (${CARGO_BIN_DIR}/clipfloat-trigger)"); fi
-    if [ -d "${DATA_DIR}/app" ]; then reasons+=("legacy Python app dir (${DATA_DIR}/app)"); fi
-    if [ -d "${DATA_DIR}/venv" ]; then reasons+=("legacy Python venv (${DATA_DIR}/venv)"); fi
-    if [ -d "${DATA_DIR}" ] && [ ! -d "${DATA_DIR}/app" ] && [ ! -d "${DATA_DIR}/venv" ]; then reasons+=("existing data dir (${DATA_DIR})"); fi
+    if [ -d "${LEGACY_DATA_DIR}/app" ]; then reasons+=("legacy Python app dir (${LEGACY_DATA_DIR}/app)"); fi
+    if [ -d "${LEGACY_DATA_DIR}/venv" ]; then reasons+=("legacy Python venv (${LEGACY_DATA_DIR}/venv)"); fi
+    if [ -d "${LEGACY_DATA_DIR}" ] && [ ! -d "${LEGACY_DATA_DIR}/app" ] && [ ! -d "${LEGACY_DATA_DIR}/venv" ]; then
+        reasons+=("legacy data dir (${LEGACY_DATA_DIR})")
+    fi
+    if [ -d "${CF_HOME}" ]; then reasons+=("existing hidden dir (${CF_HOME})"); fi
     if [ -e "${AUTOSTART_FILE}" ]; then reasons+=("existing autostart (${AUTOSTART_FILE})"); fi
     if [ -n "${SOCK_RUNTIME}" ] && [ -e "${SOCK_RUNTIME}" ]; then reasons+=("existing IPC socket (${SOCK_RUNTIME})"); fi
     if [ -z "${SCOPED_HOME}" ] && [ -e "${SOCK_TMP}" ]; then
@@ -241,10 +243,12 @@ detect_existing_installation() {
         return 1
     fi
     local old_ver=""
-    if [ -f "${DATA_DIR}/.version.json" ]; then
-        old_ver="$(awk -F'"' '/"version"/{print $4; exit}' "${DATA_DIR}/.version.json" 2>/dev/null || true)"
-    elif [ -f "${DATA_DIR}/app/.version.json" ]; then
-        old_ver="$(awk -F'"' '/"version"/{print $4; exit}' "${DATA_DIR}/app/.version.json" 2>/dev/null || true)"
+    if [ -f "${CF_HOME}/.version.json" ]; then
+        old_ver="$(awk -F'"' '/"version"/{print $4; exit}' "${CF_HOME}/.version.json" 2>/dev/null || true)"
+    elif [ -f "${LEGACY_DATA_DIR}/.version.json" ]; then
+        old_ver="$(awk -F'"' '/"version"/{print $4; exit}' "${LEGACY_DATA_DIR}/.version.json" 2>/dev/null || true)"
+    elif [ -f "${LEGACY_DATA_DIR}/app/.version.json" ]; then
+        old_ver="$(awk -F'"' '/"version"/{print $4; exit}' "${LEGACY_DATA_DIR}/app/.version.json" 2>/dev/null || true)"
     fi
     if [ -n "${old_ver}" ]; then
         echo "  Detected previous ClipFloat v${old_ver}:"
@@ -260,28 +264,52 @@ detect_existing_installation() {
 
 wipe_existing_installation() {
     local main_bin="$1"
-    # 1. Kill every running ClipFloat process first
     kill_all_running_clipfloat "${main_bin}"
 
     if [ "${KEEP_DATA}" -eq 1 ]; then
-        echo "  --keep-data set: wiping old binaries, legacy Python app/venv, autostart & sockets (preserving history/config)..."
-        rm -rf "${DATA_DIR}/app" "${DATA_DIR}/venv" \
-               "${DATA_DIR}/.version.json" "${DATA_DIR}/clipfloat-tray.png"
-        rm -f "${BIN_DIR}/clipfloat" "${BIN_DIR}/clipfloat-trigger" \
-              "${BIN_DIR}"/clipfloat*.new "${BIN_DIR}"/.clipfloat*.new \
+        echo "  --keep-data set: preserving history/blobs/config into ${CF_HOME} while wiping old installs..."
+        local bak_dir="/tmp/clipfloat-keepdata-$$"
+        rm -rf "${bak_dir}"
+        local src_data=""
+        if [ -f "${CF_HOME}/history.db" ] || [ -f "${CF_HOME}/config.json" ]; then
+            src_data="${CF_HOME}"
+        elif [ -f "${LEGACY_DATA_DIR}/history.db" ] || [ -f "${LEGACY_DATA_DIR}/config.json" ]; then
+            src_data="${LEGACY_DATA_DIR}"
+        fi
+        if [ -n "${src_data}" ]; then
+            mkdir -p "${bak_dir}"
+            for f in history.db history.db-wal history.db-shm config.json; do
+                if [ -f "${src_data}/${f}" ]; then
+                    cp -a "${src_data}/${f}" "${bak_dir}/${f}"
+                fi
+            done
+            if [ -d "${src_data}/blobs" ]; then
+                cp -a "${src_data}/blobs" "${bak_dir}/blobs"
+            fi
+        fi
+
+        if [ -d "${CF_HOME}" ]; then chmod -R u+w "${CF_HOME}" 2>/dev/null || true; fi
+        if [ -d "${LEGACY_DATA_DIR}" ]; then chmod -R u+w "${LEGACY_DATA_DIR}" 2>/dev/null || true; fi
+        rm -rf "${CF_HOME}" "${LEGACY_DATA_DIR}"
+        rm -f "${LOCAL_BIN_DIR}/clipfloat" "${LOCAL_BIN_DIR}/clipfloat-trigger" \
+              "${LOCAL_BIN_DIR}"/clipfloat*.new "${LOCAL_BIN_DIR}"/.clipfloat*.new \
               "${CARGO_BIN_DIR}/clipfloat" "${CARGO_BIN_DIR}/clipfloat-trigger" \
               "${AUTOSTART_FILE}"
         if [ -n "${SOCK_RUNTIME}" ]; then rm -f "${SOCK_RUNTIME}"; fi
         if [ -z "${SCOPED_HOME}" ]; then rm -f "${SOCK_TMP}"; fi
+
+        if [ -d "${bak_dir}" ]; then
+            mkdir -p "${CF_HOME}"
+            cp -a "${bak_dir}/." "${CF_HOME}/"
+            rm -rf "${bak_dir}"
+        fi
         return 0
     fi
 
     echo "  Wiping previous ClipFloat installation completely before fresh install..."
-    # Run fresh binary's --uninstall for thorough multi-DE hotkey + file cleanup
     if [ -z "${SCOPED_HOME}" ]; then
         "${main_bin}" --uninstall >/dev/null 2>&1 || true
     else
-        # Inside isolated test HOME, run uninstall.sh or scoped manual wipe so host gsettings/daemons stay untouched
         for wm_cfg in \
             "${CONFIG_HOME}/hypr/hyprland.conf" \
             "${CONFIG_HOME}/sway/config" \
@@ -293,13 +321,11 @@ wipe_existing_installation() {
         done
     fi
 
-    # Belt-and-suspenders filesystem wipe so zero remnants of v1/v2/v3/v4 can ever survive
-    if [ -d "${DATA_DIR}" ]; then
-        chmod -R u+w "${DATA_DIR}" 2>/dev/null || true
-    fi
-    rm -rf "${DATA_DIR}"
-    rm -f "${BIN_DIR}/clipfloat" "${BIN_DIR}/clipfloat-trigger" \
-          "${BIN_DIR}"/clipfloat*.new "${BIN_DIR}"/.clipfloat*.new \
+    if [ -d "${CF_HOME}" ]; then chmod -R u+w "${CF_HOME}" 2>/dev/null || true; fi
+    if [ -d "${LEGACY_DATA_DIR}" ]; then chmod -R u+w "${LEGACY_DATA_DIR}" 2>/dev/null || true; fi
+    rm -rf "${CF_HOME}" "${LEGACY_DATA_DIR}"
+    rm -f "${LOCAL_BIN_DIR}/clipfloat" "${LOCAL_BIN_DIR}/clipfloat-trigger" \
+          "${LOCAL_BIN_DIR}"/clipfloat*.new "${LOCAL_BIN_DIR}"/.clipfloat*.new \
           "${CARGO_BIN_DIR}/clipfloat" "${CARGO_BIN_DIR}/clipfloat-trigger" \
           "${AUTOSTART_FILE}"
     if [ -n "${SOCK_RUNTIME}" ]; then rm -f "${SOCK_RUNTIME}"; fi
@@ -308,8 +334,9 @@ wipe_existing_installation() {
 
 # ── 1. Verify Rust toolchain & GTK3 dev pkg-config ───────────────────────────
 if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
-    echo "Error: Rust toolchain (cargo + rustc 1.75+) is required to build ClipFloat." >&2
-    echo "Zero-sudo install : curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
+    echo "Error: Rust toolchain (cargo + rustc 1.75+) is required to build from source." >&2
+    echo "Tip: Or download the prebuilt single-file ClipFloat-linux-x86_64 from GitHub Releases!" >&2
+    echo "Zero-sudo Rust install: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
     exit 1
 fi
 
@@ -320,13 +347,22 @@ if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk+-3.0 sql
     echo "  Arch / Manjaro  : sudo pacman -S gtk3 sqlite openssl pkgconf" >&2
 fi
 
+GIT_SHA=""
+if [ -d "${PROJECT_DIR}/.git" ] && command -v git >/dev/null 2>&1; then
+    GIT_SHA="$(git -C "${PROJECT_DIR}" rev-parse HEAD 2>/dev/null || true)"
+fi
+
 # ── 2. Build optimized pure-Rust release binaries FIRST in /tmp ──────────────
-# (Building before wiping ensures a failed build never leaves the user without an install.)
-echo "[1/6] Building optimized Rust binaries (clipfloat + clipfloat-trigger)..."
-CARGO_TARGET_DIR="${BUILD_DIR}" cargo build --release --locked --bins ${OFFLINE_FLAG} --manifest-path "${PROJECT_DIR}/Cargo.toml"
+echo "[1/6] Building optimized Rust binaries (clipfloat-trigger + single-file clipfloat)..."
+CARGO_TARGET_DIR="${BUILD_DIR}" cargo build --release --locked --bin clipfloat-trigger ${OFFLINE_FLAG} --manifest-path "${PROJECT_DIR}/Cargo.toml"
+
+TRIG_BIN="${BUILD_DIR}/release/clipfloat-trigger"
+CARGO_TARGET_DIR="${BUILD_DIR}" \
+    CLIPFLOAT_GIT_SHA="${GIT_SHA}" \
+    CLIPFLOAT_EMBED_TRIGGER="${TRIG_BIN}" \
+    cargo build --release --locked --bin clipfloat ${OFFLINE_FLAG} --manifest-path "${PROJECT_DIR}/Cargo.toml"
 
 MAIN_BIN="${BUILD_DIR}/release/clipfloat"
-TRIG_BIN="${BUILD_DIR}/release/clipfloat-trigger"
 if [ ! -x "${MAIN_BIN}" ] || [ ! -x "${TRIG_BIN}" ]; then
     echo "Error: Expected release binaries were not produced in ${BUILD_DIR}/release/" >&2
     exit 1
@@ -341,26 +377,23 @@ else
     echo "  No prior ClipFloat installation found — proceeding with fresh install."
 fi
 
-# ── 4. Install fresh binaries & metadata into clean user-space dirs ──────────
-echo "[3/6] Installing fresh Rust binaries into ${BIN_DIR}..."
-mkdir -p "${BIN_DIR}" "${AUTOSTART_DIR}" "${DATA_DIR}"
+# ── 4. Install fresh binaries into hidden ~/.ClipFloat/bin/ + ~/.local/bin links ─
+echo "[3/6] Installing fresh Rust binaries into hidden ${INSTALL_BIN_DIR}..."
+mkdir -p "${INSTALL_BIN_DIR}" "${LOCAL_BIN_DIR}" "${AUTOSTART_DIR}"
 
-install -m 755 "${MAIN_BIN}" "${BIN_DIR}/clipfloat.new"
-mv -f "${BIN_DIR}/clipfloat.new" "${BIN_DIR}/clipfloat"
+install -m 755 "${MAIN_BIN}" "${INSTALL_BIN_DIR}/clipfloat.new"
+mv -f "${INSTALL_BIN_DIR}/clipfloat.new" "${INSTALL_BIN_DIR}/clipfloat"
 
-install -m 755 "${TRIG_BIN}" "${BIN_DIR}/clipfloat-trigger.new"
-mv -f "${BIN_DIR}/clipfloat-trigger.new" "${BIN_DIR}/clipfloat-trigger"
+install -m 755 "${TRIG_BIN}" "${INSTALL_BIN_DIR}/clipfloat-trigger.new"
+mv -f "${INSTALL_BIN_DIR}/clipfloat-trigger.new" "${INSTALL_BIN_DIR}/clipfloat-trigger"
 
-# Ensure config.json exists with current defaults (auto-updates ON, reboot unpinned wipe ON)
-"${BIN_DIR}/clipfloat" --migrate-config >/dev/null 2>&1 || true
+ln -sfn "${INSTALL_BIN_DIR}/clipfloat" "${LOCAL_BIN_DIR}/clipfloat"
+ln -sfn "${INSTALL_BIN_DIR}/clipfloat-trigger" "${LOCAL_BIN_DIR}/clipfloat-trigger"
 
-# Record installed version + git commit SHA for HTTPS self-updater
-GIT_SHA=""
-if [ -d "${PROJECT_DIR}/.git" ] && command -v git >/dev/null 2>&1; then
-    GIT_SHA="$(git -C "${PROJECT_DIR}" rev-parse HEAD 2>/dev/null || true)"
-fi
+"${INSTALL_BIN_DIR}/clipfloat" --migrate-config >/dev/null 2>&1 || true
+
 APP_VER="$(awk -F'"' '/^version =/{print $2; exit}' "${PROJECT_DIR}/Cargo.toml" || echo "4.0.0")"
-cat > "${DATA_DIR}/.version.json" <<EOF
+cat > "${CF_HOME}/.version.json" <<EOF
 {
   "version": "${APP_VER}",
   "commit": "${GIT_SHA}",
@@ -370,12 +403,12 @@ EOF
 
 # ── 5. Login autostart + Multi-DE Global Hotkeys ─────────────────────────────
 echo "[4/6] Writing login autostart entry at ${AUTOSTART_FILE}..."
-"${BIN_DIR}/clipfloat" --setup-autostart
+"${INSTALL_BIN_DIR}/clipfloat" --setup-autostart
 
 echo "[5/6] Registering global hotkeys (Win+V popup & Win+Alt+V instant dump)..."
 if [ -z "${SCOPED_HOME}" ]; then
-    "${BIN_DIR}/clipfloat" --setup-hotkey || true
-    "${BIN_DIR}/clipfloat" --setup-dump-hotkey || true
+    "${INSTALL_BIN_DIR}/clipfloat" --setup-hotkey || true
+    "${INSTALL_BIN_DIR}/clipfloat" --setup-dump-hotkey || true
 else
     echo "  Skipping desktop gsettings registration inside isolated test HOME."
 fi
@@ -383,13 +416,13 @@ fi
 # ── 6. Launch fresh background daemon & verify running binary ────────────────
 if [ "${START_DAEMON}" -eq 1 ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
     echo "[6/6] Starting ClipFloat pure-Rust background daemon..."
-    STATUS_OUT="$("${BIN_DIR}/clipfloat" --start || true)"
+    STATUS_OUT="$("${INSTALL_BIN_DIR}/clipfloat" --start || true)"
     if [ -n "${STATUS_OUT}" ]; then
         echo "${STATUS_OUT}"
         NEW_PID="$(printf '%s\n' "${STATUS_OUT}" | sed -nE 's/.*pid=([0-9]+).*/\1/p' | head -n 1)"
         if [ -n "${NEW_PID}" ] && [ -L "/proc/${NEW_PID}/exe" ]; then
             RUNNING_EXE="$(readlink -f "/proc/${NEW_PID}/exe" 2>/dev/null || true)"
-            EXPECTED_EXE="$(readlink -f "${BIN_DIR}/clipfloat" 2>/dev/null || true)"
+            EXPECTED_EXE="$(readlink -f "${INSTALL_BIN_DIR}/clipfloat" 2>/dev/null || true)"
             if [ -n "${RUNNING_EXE}" ] && [ -n "${EXPECTED_EXE}" ] && [ "${RUNNING_EXE}" != "${EXPECTED_EXE}" ]; then
                 echo "Warning: Running daemon PID ${NEW_PID} exe (${RUNNING_EXE}) does not match ${EXPECTED_EXE}!" >&2
             fi
@@ -403,26 +436,27 @@ fi
 
 echo ""
 echo "ClipFloat v${APP_VER} (Rust) installed successfully!"
-echo "  Binaries             : ${BIN_DIR}/clipfloat + ${BIN_DIR}/clipfloat-trigger"
+echo "  Hidden home dir      : ${CF_HOME}"
+echo "  Binaries             : ${INSTALL_BIN_DIR}/clipfloat + clipfloat-trigger"
+echo "  PATH symlinks        : ${LOCAL_BIN_DIR}/clipfloat + clipfloat-trigger"
 echo "  Open at mouse cursor : Super + V  (Win + V)"
 echo "  Instant Dump Anywhere: Super + Alt + V  (Win + Alt + V)"
 echo "  Autostart            : ${AUTOSTART_FILE}"
 echo "  Check for updates    : Settings -> App Updates  or  clipfloat --update"
-echo "  CLI                  : ${BIN_DIR}/clipfloat --status"
+echo "  CLI                  : clipfloat --status"
 
-# Warn if another clipfloat earlier in PATH shadows ~/.local/bin/clipfloat
 RESOLVED_CF="$(command -v clipfloat 2>/dev/null || true)"
-if [ -n "${RESOLVED_CF}" ] && [ "$(readlink -f "${RESOLVED_CF}" 2>/dev/null || true)" != "$(readlink -f "${BIN_DIR}/clipfloat" 2>/dev/null || true)" ]; then
+if [ -n "${RESOLVED_CF}" ] && [ "$(readlink -f "${RESOLVED_CF}" 2>/dev/null || true)" != "$(readlink -f "${INSTALL_BIN_DIR}/clipfloat" 2>/dev/null || true)" ]; then
     echo ""
-    echo "Warning: Another 'clipfloat' earlier in PATH (${RESOLVED_CF}) shadows ${BIN_DIR}/clipfloat!"
-    echo "  Remove ${RESOLVED_CF} or place ${BIN_DIR} earlier in your PATH."
+    echo "Warning: Another 'clipfloat' earlier in PATH (${RESOLVED_CF}) shadows ${INSTALL_BIN_DIR}/clipfloat!"
+    echo "  Remove ${RESOLVED_CF} or place ${LOCAL_BIN_DIR} earlier in your PATH."
 fi
 
 case ":${PATH}:" in
-    *":${BIN_DIR}:"*) ;;
+    *":${LOCAL_BIN_DIR}:"*) ;;
     *)
         echo ""
-        echo "Tip: Add ${BIN_DIR} to your PATH to run 'clipfloat' from any terminal:"
+        echo "Tip: Add ${LOCAL_BIN_DIR} to your PATH to run 'clipfloat' from any terminal:"
         echo "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc"
         ;;
 esac

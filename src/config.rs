@@ -57,12 +57,30 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
-pub fn get_data_dir() -> PathBuf {
+/// Primary hidden ClipFloat directory in user's home: `~/.ClipFloat` (or `$CLIPFLOAT_HOME`).
+pub fn get_clipfloat_home() -> PathBuf {
+    if let Some(custom) = env::var_os("CLIPFLOAT_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    home_dir().join(".ClipFloat")
+}
+
+/// Installed binary directory inside hidden `~/.ClipFloat/bin`.
+pub fn get_install_bin_dir() -> PathBuf {
+    get_clipfloat_home().join("bin")
+}
+
+/// Legacy XDG data directory (`~/.local/share/clipfloat`) used by ClipFloat v1.x–v4.0.0.
+pub fn get_legacy_data_dir() -> PathBuf {
     let base = env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".local").join("share"));
-    let path = base.join("clipfloat");
+    base.join("clipfloat")
+}
+
+pub fn get_data_dir() -> PathBuf {
+    let path = get_clipfloat_home();
     let _ = fs::create_dir_all(&path);
     path
 }

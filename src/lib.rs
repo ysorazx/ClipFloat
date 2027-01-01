@@ -1,5 +1,6 @@
 pub const VERSION: &str = "4.0.0";
 pub const REPO: &str = "ysorazx/ClipFloat";
+pub const BUILD_GIT_SHA: &str = env!("CLIPFLOAT_GIT_SHA");
 
 pub mod classifier;
 pub mod config;
@@ -8,10 +9,12 @@ pub mod expressions_data;
 pub mod hotkey_manager;
 pub mod icons;
 pub mod media_loader;
+pub mod self_install;
 pub mod storage;
 pub mod styles;
 pub mod ui_cards;
 pub mod ui_drawers;
+pub mod ui_installer;
 pub mod ui_popup;
 pub mod ui_tabs;
 pub mod uninstall;

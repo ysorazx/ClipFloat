@@ -13,6 +13,7 @@ use clipfloat::config::ClipFloatConfig;
 use clipfloat::media_loader::MediaLoader;
 use clipfloat::storage::ClipboardStore;
 use clipfloat::styles::install_app_css;
+use clipfloat::ui_installer::InstallerWindow;
 use clipfloat::ui_popup::{
     ClipFloatPopup, PopupCallbacks, SHADOW_MARGIN, TAB_CLIPBOARD, TAB_EMOJI, TAB_GIF, TAB_KAOMOJI,
     TAB_SYMBOLS,
@@ -20,8 +21,8 @@ use clipfloat::ui_popup::{
 use clipfloat::x11_bridge::X11Bridge;
 
 fn capture_window_with_backdrop(win: &gtk::Window, out_path: &PathBuf, striped: bool) {
-    let w = win.allocated_width().max(400);
-    let h = win.allocated_height().max(500);
+    let w = win.allocated_width().max(200);
+    let h = win.allocated_height().max(200);
     let mut alloc = win.allocation();
     if alloc.width() <= 1 || alloc.height() <= 1 {
         alloc = gtk::Allocation::new(0, 0, w, h);
@@ -210,6 +211,9 @@ fn main() {
     popup.window.show();
     popup.window.set_opacity(1.0);
 
+    let installer = InstallerWindow::new_for_preview();
+    installer.window.move_(520, 60);
+
     let steps: Vec<(&'static str, Box<dyn Fn(&ClipFloatPopup)>)> = vec![
         (
             "01_clipboard.png",
@@ -302,12 +306,27 @@ fn main() {
                 p.set_panel_opacity(0.68);
             }),
         ),
+        (
+            "14_installer_welcome.png",
+            Box::new(|p| {
+                p.dismiss();
+            }),
+        ),
+        (
+            "15_installer_progress.png",
+            Box::new(|_| {}),
+        ),
+        (
+            "16_installer_ready.png",
+            Box::new(|_| {}),
+        ),
     ];
 
     let step_idx = Rc::new(RefCell::new(0usize));
     let phase_capture = Rc::new(RefCell::new(false));
     let steps = Rc::new(steps);
     let p_loop = popup.clone();
+    let inst_loop = installer.clone();
     let media_done = media.clone();
 
     glib::timeout_add_local(Duration::from_millis(240), move || {
@@ -315,6 +334,7 @@ fn main() {
         if idx >= steps.len() {
             p_loop.set_panel_opacity(0.99);
             p_loop.close_image_lightbox();
+            inst_loop.window.hide();
             media_done.shutdown();
             println!("Gallery complete!");
             gtk::main_quit();
@@ -323,6 +343,23 @@ fn main() {
         let mut cap = phase_capture.borrow_mut();
         if !*cap {
             (steps[idx].1)(&p_loop);
+            match steps[idx].0 {
+                "14_installer_welcome.png" => {
+                    inst_loop.window.show_all();
+                    inst_loop.show_welcome_for_preview(Some(
+                        "Replaces existing ClipFloat v3.x (clean wipe & upgrade)",
+                    ));
+                }
+                "15_installer_progress.png" => {
+                    inst_loop.window.show_all();
+                    inst_loop.show_progress_for_preview();
+                }
+                "16_installer_ready.png" => {
+                    inst_loop.window.show_all();
+                    inst_loop.show_ready_for_preview();
+                }
+                _ => {}
+            }
             *cap = true;
         } else {
             if steps[idx].0 == "01_clipboard.png" {
@@ -336,6 +373,11 @@ fn main() {
                 p_loop.close_image_lightbox();
             } else if steps[idx].0 == "13_panel_opacity.png" {
                 capture_window_with_backdrop(&p_loop.window, &out_dir.join(steps[idx].0), true);
+            } else if steps[idx].0.starts_with("14_installer")
+                || steps[idx].0.starts_with("15_installer")
+                || steps[idx].0.starts_with("16_installer")
+            {
+                capture_window(&inst_loop.window, &out_dir.join(steps[idx].0));
             } else {
                 capture_window(&p_loop.window, &out_dir.join(steps[idx].0));
             }

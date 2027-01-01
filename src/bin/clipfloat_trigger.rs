@@ -45,11 +45,25 @@ fn send_command(sock_path: &PathBuf, cmd: &str) -> Option<String> {
 }
 
 fn spawn_daemon(cmd: &str) {
-    let bin_path = env::var("HOME")
+    let bin_path = env::var("CLIPFLOAT_HOME")
         .ok()
         .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".local/bin/clipfloat"))
+        .map(|h| PathBuf::from(h).join("bin/clipfloat"))
         .filter(|p| p.exists())
+        .or_else(|| {
+            env::var("HOME")
+                .ok()
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".ClipFloat/bin/clipfloat"))
+                .filter(|p| p.exists())
+        })
+        .or_else(|| {
+            env::var("HOME")
+                .ok()
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/bin/clipfloat"))
+                .filter(|p| p.exists())
+        })
         .unwrap_or_else(|| PathBuf::from("clipfloat"));
 
     let flag = match cmd {

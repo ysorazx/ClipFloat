@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # ClipFloat — Clean user-space uninstaller.
-# Pass --purge to also delete saved clipboard history, blobs, and config.
+# Pass --purge to also delete saved clipboard history, blobs, and config inside ~/.ClipFloat.
 set -euo pipefail
 
 BIN_DIR="${HOME}/.local/bin"
 CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
 AUTOSTART_FILE="${CONFIG_HOME}/autostart/clipfloat.desktop"
-DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/clipfloat"
+CF_HOME="${CLIPFLOAT_HOME:-${HOME}/.ClipFloat}"
+LEGACY_DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/clipfloat"
 UID_NUM="${UID:-$(id -u)}"
 SOCK_RUNTIME=""
 if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ]; then
@@ -29,12 +30,19 @@ for arg in "$@"; do
     esac
 done
 
-if [ "${PURGE}" -eq 1 ] && [ -x "${BIN_DIR}/clipfloat" ]; then
-    "${BIN_DIR}/clipfloat" --uninstall || true
+CF_BIN=""
+if [ -x "${CF_HOME}/bin/clipfloat" ]; then
+    CF_BIN="${CF_HOME}/bin/clipfloat"
+elif [ -x "${BIN_DIR}/clipfloat" ]; then
+    CF_BIN="${BIN_DIR}/clipfloat"
 fi
 
-if [ -x "${BIN_DIR}/clipfloat" ]; then
-    "${BIN_DIR}/clipfloat" --stop >/dev/null 2>&1 || true
+if [ "${PURGE}" -eq 1 ] && [ -n "${CF_BIN}" ]; then
+    "${CF_BIN}" --uninstall || true
+fi
+
+if [ -n "${CF_BIN}" ]; then
+    "${CF_BIN}" --stop >/dev/null 2>&1 || true
     sleep 0.25
 fi
 
@@ -56,9 +64,8 @@ for p in /proc/[0-9]*; do
 done
 sleep 0.3
 
-# Fallback / non-purge multi-DE hotkey cleanup
+# Multi-DE hotkey cleanup
 if command -v gsettings >/dev/null 2>&1; then
-    # GNOME
     CUR="$(gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings 2>/dev/null || true)"
     if [[ "${CUR}" == *"/clipfloat"* ]]; then
         FILTERED="$(echo "${CUR}" \
@@ -74,7 +81,6 @@ if command -v gsettings >/dev/null 2>&1; then
         done
     done
 
-    # Cinnamon
     CUR_CIN="$(gsettings get org.cinnamon.desktop.keybindings custom-list 2>/dev/null || true)"
     if [[ "${CUR_CIN}" == *"clipfloat"* ]]; then
         FILT_CIN="$(echo "${CUR_CIN}" \
@@ -88,7 +94,6 @@ if command -v gsettings >/dev/null 2>&1; then
         done
     done
 
-    # MATE
     for slot in $(seq 1 12); do
         CMD_VAL="$(gsettings get org.mate.Marco.keybinding-commands "command-${slot}" 2>/dev/null || true)"
         if [[ "${CMD_VAL,,}" == *"clipfloat"* ]]; then
@@ -98,7 +103,6 @@ if command -v gsettings >/dev/null 2>&1; then
     done
 fi
 
-# XFCE
 if command -v xfconf-query >/dev/null 2>&1; then
     while IFS= read -r line; do
         prop="${line%%[[:space:]]*}"
@@ -108,7 +112,6 @@ if command -v xfconf-query >/dev/null 2>&1; then
     done < <(xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom -l -v 2>/dev/null || true)
 fi
 
-# Line-based WM configs (Hyprland, Sway, i3) if present
 for wm_cfg in \
     "${CONFIG_HOME}/hypr/hyprland.conf" \
     "${CONFIG_HOME}/sway/config" \
@@ -119,22 +122,23 @@ for wm_cfg in \
     fi
 done
 
-# IPC socket cleanup
 if [ -n "${SOCK_RUNTIME}" ]; then
     rm -f "${SOCK_RUNTIME}"
 fi
 rm -f "${SOCK_TMP}"
 
-rm -rf "${DATA_DIR}/app" "${DATA_DIR}/venv"
+rm -rf "${CF_HOME}/bin" "${LEGACY_DATA_DIR}/app" "${LEGACY_DATA_DIR}/venv"
 rm -f "${BIN_DIR}/clipfloat" "${BIN_DIR}/clipfloat-trigger" \
     "${BIN_DIR}"/clipfloat*.new "${BIN_DIR}"/.clipfloat*.new \
     "${HOME}/.cargo/bin/clipfloat" "${HOME}/.cargo/bin/clipfloat-trigger" \
     "${AUTOSTART_FILE}"
-echo "Removed ClipFloat binaries, hotkeys, IPC socket, and autostart entry."
+echo "Removed ClipFloat binaries, symlinks, hotkeys, IPC socket, and autostart entry."
 
 if [ "${PURGE}" -eq 1 ]; then
-    rm -rf "${DATA_DIR}"
-    echo "Purged all history, caches, and config at ${DATA_DIR}."
+    if [ -d "${CF_HOME}" ]; then chmod -R u+w "${CF_HOME}" 2>/dev/null || true; fi
+    if [ -d "${LEGACY_DATA_DIR}" ]; then chmod -R u+w "${LEGACY_DATA_DIR}" 2>/dev/null || true; fi
+    rm -rf "${CF_HOME}" "${LEGACY_DATA_DIR}"
+    echo "Purged all history, caches, and config at ${CF_HOME}."
 else
-    echo "Clipboard history & config preserved at ${DATA_DIR} (run './uninstall.sh --purge' to wipe)."
+    echo "Clipboard history & config preserved at ${CF_HOME} (run './uninstall.sh --purge' to wipe)."
 fi

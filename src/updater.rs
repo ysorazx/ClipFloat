@@ -4,6 +4,7 @@ use flate2::read::GzDecoder;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -12,9 +13,10 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tar::Archive;
 
-use crate::config::{get_data_dir, home_dir};
+use crate::config::{get_data_dir, get_install_bin_dir, home_dir};
+use crate::self_install::ensure_local_bin_symlinks;
 use crate::x11_bridge::which;
-use crate::{REPO, VERSION};
+use crate::{BUILD_GIT_SHA, REPO, VERSION};
 
 const MAX_DOWNLOAD_BYTES: usize = 40 * 1024 * 1024;
 const MAX_TAR_FILES: usize = 600;
@@ -74,10 +76,15 @@ pub fn read_local_version_info() -> (String, String) {
             } else {
                 meta.version
             };
-            return (v, meta.commit);
+            let sha = if meta.commit.is_empty() {
+                BUILD_GIT_SHA.to_string()
+            } else {
+                meta.commit
+            };
+            return (v, sha);
         }
     }
-    (VERSION.to_string(), String::new())
+    (VERSION.to_string(), BUILD_GIT_SHA.to_string())
 }
 
 pub fn write_local_version_info(version: &str, commit: &str, target_dir: Option<&Path>) {
@@ -356,21 +363,191 @@ fn extract_cargo_version(cargo_toml: &Path) -> String {
     VERSION.to_string()
 }
 
+/// Verify a downloaded standalone Linux ELF binary against its companion `.sha256` file.
+pub fn verify_prebuilt_binary_bytes(
+    bin_bytes: &[u8],
+    expected_sha256_line: &str,
+) -> Result<(), String> {
+    if bin_bytes.len() < 1024 || &bin_bytes[..4] != b"\x7fELF" {
+        return Err("Downloaded prebuilt asset is not a valid Linux ELF binary".to_string());
+    }
+    let expected = expected_sha256_line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Invalid SHA-256 checksum file format".to_string());
+    }
+    let actual: String = Sha256::digest(bin_bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 mismatch (expected {}..., got {}...)",
+            &expected[..12],
+            &actual[..12]
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn try_apply_prebuilt_release_update(
+    remote_commit: &str,
+    bin_dir: &Path,
+    target_app_dir: Option<&Path>,
+    refresh_symlinks: bool,
+) -> Option<(bool, String)> {
+    let base = format!("https://github.com/{REPO}/releases/download/latest");
+    let meta_bytes = https_get(&format!("{base}/release-meta.json"), 8, "application/json", 64 * 1024).ok()?;
+    let meta_json: serde_json::Value = serde_json::from_slice(&meta_bytes).ok()?;
+    let rel_ver = meta_json["version"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(VERSION)
+        .to_string();
+    let rel_commit = meta_json["commit"].as_str().unwrap_or("").trim().to_string();
+
+    // If a specific newer commit was requested and the rolling release hasn't finished building it yet,
+    // return None so the caller can fall back to source build (or wait cleanly).
+    if !remote_commit.is_empty() && !rel_commit.is_empty() {
+        let matches = rel_commit.starts_with(remote_commit) || remote_commit.starts_with(&rel_commit);
+        if !matches {
+            return None;
+        }
+    }
+
+    let sha_bytes = https_get(
+        &format!("{base}/ClipFloat-linux-x86_64.sha256"),
+        10,
+        "text/plain,*/*",
+        4096,
+    )
+    .ok()?;
+    let sha_text = String::from_utf8_lossy(&sha_bytes);
+
+    let bin_bytes = match https_get(
+        &format!("{base}/ClipFloat-linux-x86_64"),
+        45,
+        "application/octet-stream,*/*",
+        MAX_DOWNLOAD_BYTES,
+    ) {
+        Ok(b) => b,
+        Err(_) => return None,
+    };
+
+    if let Err(e) = verify_prebuilt_binary_bytes(&bin_bytes, &sha_text) {
+        return Some((false, format!("Prebuilt binary verification failed: {e}")));
+    }
+
+    let stage = PathBuf::from(format!("/tmp/clipfloat-prebuilt-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    if fs::create_dir_all(&stage).is_err() {
+        return None;
+    }
+    let staged_main = stage.join("clipfloat");
+    let staged_trig = stage.join("clipfloat-trigger");
+    if fs::write(&staged_main, &bin_bytes).is_err()
+        || fs::set_permissions(&staged_main, fs::Permissions::from_mode(0o755)).is_err()
+    {
+        let _ = fs::remove_dir_all(&stage);
+        return None;
+    }
+
+    // Extract matching native `clipfloat-trigger` embedded inside the single-file binary
+    let _ = Command::new(&staged_main)
+        .args(["--extract-trigger"])
+        .arg(&staged_trig)
+        .output();
+
+    if let Err(e) = fs::create_dir_all(bin_dir) {
+        let _ = fs::remove_dir_all(&stage);
+        return Some((false, format!("Cannot create bin dir: {e}")));
+    }
+
+    let install_atomic = |src: &Path, dst_name: &str| -> Result<(), String> {
+        let dst = bin_dir.join(dst_name);
+        let staging = bin_dir.join(format!(".{dst_name}.{}.new", std::process::id()));
+        fs::copy(src, &staging).map_err(|e| e.to_string())?;
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        fs::rename(&staging, &dst).map_err(|e| e.to_string())?;
+        Ok(())
+    };
+
+    if let Err(e) = install_atomic(&staged_main, "clipfloat") {
+        let _ = fs::remove_dir_all(&stage);
+        return Some((false, format!("Install swap failed: {e}")));
+    }
+    if staged_trig.is_file() {
+        let _ = install_atomic(&staged_trig, "clipfloat-trigger");
+    }
+    if refresh_symlinks {
+        let _ = ensure_local_bin_symlinks(bin_dir, &home_dir().join(".local").join("bin"));
+    }
+
+    let final_sha = if !rel_commit.is_empty() {
+        rel_commit
+    } else {
+        remote_commit.to_string()
+    };
+    write_local_version_info(&rel_ver, &final_sha, target_app_dir);
+    if target_app_dir.is_none() {
+        let legacy_vf = get_app_dir().join(".version.json");
+        if legacy_vf.is_file() {
+            let _ = fs::remove_file(&legacy_vf);
+        }
+    }
+    let _ = fs::remove_dir_all(&stage);
+
+    let short = if final_sha.len() >= 7 {
+        &final_sha[..7]
+    } else if !final_sha.is_empty() {
+        &final_sha
+    } else {
+        "latest"
+    };
+    Some((true, format!("Updated to v{rel_ver} ({short})")))
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+fn try_apply_prebuilt_release_update(
+    _remote_commit: &str,
+    _bin_dir: &Path,
+    _target_app_dir: Option<&Path>,
+    _refresh_symlinks: bool,
+) -> Option<(bool, String)> {
+    None
+}
+
 pub fn apply_https_update(
     remote_commit: &str,
     tarball_bytes: Option<&[u8]>,
     target_app_dir: Option<&Path>,
     target_bin_dir: Option<&Path>,
 ) -> (bool, String) {
+    let refresh_symlinks = target_bin_dir.is_none();
     let bin_dir = target_bin_dir
         .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".local/bin"));
+        .unwrap_or_else(get_install_bin_dir);
 
     let mut commit_sha = remote_commit.to_string();
     if commit_sha.is_empty() && tarball_bytes.is_none() {
         let chk = check_for_updates(10);
         if chk.ok {
             commit_sha = chk.remote_commit;
+        }
+    }
+
+    // Fast path: download verified prebuilt standalone binary from GitHub Releases (zero Cargo needed!)
+    if tarball_bytes.is_none() {
+        if let Some(res) =
+            try_apply_prebuilt_release_update(&commit_sha, &bin_dir, target_app_dir, refresh_symlinks)
+        {
+            return res;
         }
     }
 
@@ -417,7 +594,10 @@ pub fn apply_https_update(
     } else {
         let Some(cargo_bin) = which("cargo") else {
             let _ = fs::remove_dir_all(&tmp_root);
-            return (false, "cargo not found in PATH to build update".to_string());
+            return (
+                false,
+                "Prebuilt release not ready yet & cargo not installed — retry in 2 min".to_string(),
+            );
         };
         let _ = fs::create_dir_all(&target_dir);
         let _ = fs::create_dir_all(&cargo_home);
@@ -426,6 +606,7 @@ pub fn apply_https_update(
             .current_dir(&repo_dir)
             .env("CARGO_TARGET_DIR", &target_dir)
             .env("CARGO_HOME", &cargo_home)
+            .env("CLIPFLOAT_GIT_SHA", &commit_sha)
             .output();
         let _ = fs::remove_dir_all(&cargo_home);
         match status {
@@ -482,6 +663,9 @@ pub fn apply_https_update(
     }
     if built_trig.is_file() {
         let _ = install_atomic(&built_trig, "clipfloat-trigger");
+    }
+    if refresh_symlinks {
+        let _ = ensure_local_bin_symlinks(&bin_dir, &home_dir().join(".local").join("bin"));
     }
 
     write_local_version_info(&new_ver, &commit_sha, target_app_dir);

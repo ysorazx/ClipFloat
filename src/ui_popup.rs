@@ -2050,9 +2050,9 @@ impl ClipFloatPopup {
 
         let body_lbl = gtk::Label::new(Some(
             "This will stop the running ClipFloat daemon and permanently delete:\n\
-             • Installed binaries (~/.local/bin/clipfloat & clipfloat-trigger)\n\
+             • Hidden ~/.ClipFloat folder (binaries, history, pins, images, caches & config)\n\
+             • Symlinks in ~/.local/bin (clipfloat & clipfloat-trigger)\n\
              • Autostart entry (clipfloat.desktop)\n\
-             • Clipboard history, pinned items, images, caches & config\n\
              • IPC socket and registered desktop hotkeys\n\n\
              Any separate source code repository will remain untouched.",
         ));

@@ -1,0 +1,95 @@
+name: Build & Publish Standalone Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-latest
+  cancel-in-progress: true
+
+jobs:
+  build-linux-x86_64:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GTK3 / SQLite3 / OpenSSL build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libsqlite3-dev libssl-dev pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build single-file ClipFloat-linux-x86_64
+        env:
+          CLIPFLOAT_GIT_SHA: ${{ github.sha }}
+        run: |
+          chmod +x scripts/build-release.sh
+          ./scripts/build-release.sh dist
+
+      - name: Smoke-test standalone self-installer in isolated HOME
+        run: |
+          TEST_HOME="$(mktemp -d)"
+          HOME="${TEST_HOME}" ./dist/ClipFloat-linux-x86_64 --install --no-start
+          test -x "${TEST_HOME}/.ClipFloat/bin/clipfloat"
+          test -x "${TEST_HOME}/.ClipFloat/bin/clipfloat-trigger"
+          test -L "${TEST_HOME}/.local/bin/clipfloat"
+          test -f "${TEST_HOME}/.ClipFloat/config.json"
+          test -f "${TEST_HOME}/.ClipFloat/.version.json"
+          test -f "${TEST_HOME}/.config/autostart/clipfloat.desktop"
+          rm -rf "${TEST_HOME}"
+
+      - name: Publish rolling `latest` GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          VER="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
+          NOTES_FILE="$(mktemp)"
+          cat > "${NOTES_FILE}" <<EOF
+          ## ClipFloat v${VER} (\`${SHORT_SHA}\`) — Single-File Linux Installer
+
+          Download **\`ClipFloat-linux-x86_64\`** below, make it executable, and run it — zero Cargo, Rust, Git, Python, scripts, or \`sudo\` needed:
+
+          \`\`\`bash
+          curl -fL https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/ClipFloat-linux-x86_64 -o ClipFloat
+          chmod +x ClipFloat
+          ./ClipFloat
+          \`\`\`
+
+          Clicking **Start Installation** installs ClipFloat cleanly into hidden \`~/.ClipFloat/\`, wires up \`Super + V\` and \`Super + Alt + V\`, enables login autostart & automatic HTTPS updates, and starts the background daemon immediately.
+          EOF
+          sed -i 's/^          //' "${NOTES_FILE}"
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest \
+              --title "ClipFloat v${VER} (Latest Standalone Build)" \
+              --notes-file "${NOTES_FILE}" \
+              --target "${GITHUB_SHA}"
+            gh release upload latest \
+              dist/ClipFloat-linux-x86_64 \
+              dist/ClipFloat-linux-x86_64.sha256 \
+              dist/release-meta.json \
+              --clobber
+          else
+            gh release create latest \
+              dist/ClipFloat-linux-x86_64 \
+              dist/ClipFloat-linux-x86_64.sha256 \
+              dist/release-meta.json \
+              --title "ClipFloat v${VER} (Latest Standalone Build)" \
+              --notes-file "${NOTES_FILE}" \
+              --latest
+          fi
+          rm -f "${NOTES_FILE}"

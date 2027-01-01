@@ -1280,7 +1280,7 @@ impl SettingsDrawer {
         // ── 10. Uninstall ──
         let sec_uninst = make_section("UNINSTALL");
         let uninst_desc = gtk::Label::new(Some(
-            "Stops ClipFloat and removes installed binaries, autostart entry, history database, caches, config, IPC socket, and desktop hotkeys (source repositories are never touched).",
+            "Stops ClipFloat and removes ~/.ClipFloat (binaries, history, caches, config), ~/.local/bin symlinks, autostart entry, IPC socket, and desktop hotkeys (source repositories are never touched).",
         ));
         uninst_desc.style_context().add_class("meta-label");
         uninst_desc.set_xalign(0.0);

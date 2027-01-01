@@ -27,7 +27,8 @@ use crate::classifier::{
     is_media_viewer_app, is_sensitive_window_title, looks_like_password_or_secret, FILE_URI_RE,
 };
 use crate::config::{
-    format_hotkey_label, get_boot_id, get_data_dir, get_socket_path, ClipFloatConfig,
+    format_hotkey_label, get_boot_id, get_data_dir, get_install_bin_dir, get_socket_path,
+    ClipFloatConfig,
 };
 use crate::hotkey_manager::{register_dump_hotkey, register_gnome_hotkey};
 use crate::media_loader::MediaLoader;
@@ -678,6 +679,7 @@ struct DaemonState {
     last_activity_at: Instant,
     prev_auto_clear_idle_enabled: bool,
     paste_seq: u64,
+    popup_open_count: u64,
     clip_timer_gen: u64,
     empty_restore_gen: u64,
     paste_queue: VecDeque<String>,
@@ -948,6 +950,7 @@ impl ClipFloatDaemon {
             last_activity_at: now,
             prev_auto_clear_idle_enabled: init_auto_clear,
             paste_seq: 0,
+            popup_open_count: 0,
             clip_timer_gen: 0,
             empty_restore_gen: 0,
             paste_queue: VecDeque::new(),
@@ -1119,6 +1122,10 @@ impl ClipFloatDaemon {
                 self.pop_and_paste_next();
                 "OK\n".to_string()
             }
+            "open-count" => {
+                let cnt = self.state.borrow().popup_open_count;
+                format!("{cnt}\n")
+            }
             "status" => {
                 let (total, unpinned, pinned) = self.store.counts();
                 let mh = self.config.borrow().max_history;
@@ -1194,6 +1201,10 @@ impl ClipFloatDaemon {
 
     pub fn show_popup(&self, open_dump: bool) {
         self.touch_activity();
+        {
+            let mut st = self.state.borrow_mut();
+            st.popup_open_count = st.popup_open_count.wrapping_add(1);
+        }
         if !self.popup.is_visible() {
             self.remember_active_window();
         }
@@ -2235,7 +2246,12 @@ impl ClipFloatDaemon {
     }
 
     pub fn restart_in_place(&self) {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("clipfloat"));
+        let installed = get_install_bin_dir().join("clipfloat");
+        let exe = if installed.is_file() {
+            installed
+        } else {
+            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("clipfloat"))
+        };
         let _ = Command::new(exe)
             .arg("--restart")
             .env("CLIPFLOAT_POST_UPDATE", "1")
