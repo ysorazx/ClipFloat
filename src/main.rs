@@ -13,7 +13,9 @@ use clipfloat::daemon::{run_daemon, send_ipc_command};
 use clipfloat::hotkey_manager::{
     install_autostart_entry, register_dump_hotkey, register_gnome_hotkey,
 };
-use clipfloat::uninstall::{perform_uninstall, UninstallPaths};
+use clipfloat::uninstall::{
+    kill_clipfloat_processes, perform_uninstall_with_options, UninstallPaths,
+};
 use clipfloat::updater::{apply_https_update, check_for_updates};
 use clipfloat::VERSION;
 
@@ -235,7 +237,8 @@ fn main() {
     }
 
     if flag_uninstall {
-        let report = perform_uninstall(&UninstallPaths::from_env(), true);
+        let paths = UninstallPaths::from_env();
+        let report = perform_uninstall_with_options(&paths, true, true, None);
         println!(
             "Uninstalled ClipFloat (daemon_stopped={}, removed_files={}, removed_dirs={}, cleaned_hotkeys={}).",
             report.daemon_stopped,
@@ -291,20 +294,15 @@ fn main() {
             std::process::exit(1);
         }
         let _ = ClipFloatConfig::migrate_for_reinstall(None);
-        let _ = send_ipc_command("stop", 500);
-        thread::sleep(Duration::from_millis(300));
+        let paths = UninstallPaths::from_env();
+        let _ = kill_clipfloat_processes(&paths.socket_paths, true, None);
         flag_post_update = true;
         flag_start = true;
     }
 
     if flag_restart {
-        let _ = send_ipc_command("stop", 500);
-        for _ in 0..25 {
-            if send_ipc_command("status", 150).is_none() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
+        let paths = UninstallPaths::from_env();
+        let _ = kill_clipfloat_processes(&paths.socket_paths, true, None);
         flag_start = true;
     }
 

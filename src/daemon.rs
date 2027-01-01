@@ -34,7 +34,7 @@ use crate::media_loader::MediaLoader;
 use crate::storage::{ClipboardItem, ClipboardStore};
 use crate::styles::{cairo_rounded_rect, install_app_css, load_bundled_fonts};
 use crate::ui_popup::{ClipFloatPopup, PopupCallbacks};
-use crate::uninstall::{perform_uninstall, UninstallPaths};
+use crate::uninstall::{kill_clipfloat_processes, perform_uninstall, UninstallPaths};
 use crate::updater::{
     apply_https_update, check_for_updates, last_update_applied_age_seconds, UpdateCheckResult,
 };
@@ -2264,7 +2264,10 @@ impl ClipFloatDaemon {
         if let Some(h) = ipc_handle {
             let _ = h.join();
         }
-        let _ = perform_uninstall(&UninstallPaths::from_env(), false);
+        let paths = UninstallPaths::from_env();
+        // Also terminate any stray older/duplicate ClipFloat processes (self_pid is automatically skipped)
+        let _ = kill_clipfloat_processes(&[], true, None);
+        let _ = perform_uninstall(&paths, false);
         self.x11.borrow_mut().close();
         gtk::main_quit();
     }

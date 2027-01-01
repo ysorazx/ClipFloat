@@ -942,3 +942,106 @@ fn test_r3_isolated_uninstall_footprint_cleanup() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_cmdline_matcher_and_stubborn_legacy_python_daemon_kill() {
+    use clipfloat::uninstall::{
+        cmdline_is_clipfloat_process, perform_uninstall_with_options, UninstallPaths,
+    };
+
+    // Pure cmdline matcher unit assertions
+    assert!(cmdline_is_clipfloat_process(&[
+        "/usr/bin/python3".into(),
+        "-m".into(),
+        "clipfloat.main".into(),
+        "--daemon".into(),
+    ]));
+    assert!(cmdline_is_clipfloat_process(&[
+        "/home/u/.local/share/clipfloat/venv/bin/python3".into(),
+        "/home/u/.local/share/clipfloat/app/clipfloat/main.py".into(),
+    ]));
+    assert!(cmdline_is_clipfloat_process(&[
+        "/home/u/.local/bin/clipfloat".into(),
+        "--daemon".into(),
+    ]));
+    assert!(cmdline_is_clipfloat_process(&[
+        "/home/u/.local/bin/clipfloat-trigger".into(),
+        "toggle".into(),
+    ]));
+    assert!(!cmdline_is_clipfloat_process(&[
+        "/bin/bash".into(),
+        "./install.sh".into(),
+    ]));
+    assert!(!cmdline_is_clipfloat_process(&[
+        "/home/u/.local/bin/clipfloat".into(),
+        "--uninstall".into(),
+    ]));
+    assert!(!cmdline_is_clipfloat_process(&[
+        "/usr/bin/python3".into(),
+        "-m".into(),
+        "http.server".into(),
+    ]));
+
+    // End-to-end isolated stubborn legacy Python daemon kill + cargo/bin cleanup
+    let tmp = make_temp_dir("legacy_kill");
+    let home_dir = tmp.join("home");
+    let bin_dir = home_dir.join(".local/bin");
+    let cargo_bin = home_dir.join(".cargo/bin");
+    let config_home = home_dir.join(".config");
+    let autostart_dir = config_home.join("autostart");
+    let data_dir = home_dir.join(".local/share/clipfloat");
+    let runtime_dir = tmp.join("runtime");
+
+    for d in [&bin_dir, &cargo_bin, &autostart_dir, &data_dir, &runtime_dir] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::create_dir_all(data_dir.join("app/clipfloat")).unwrap();
+    fs::create_dir_all(data_dir.join("venv/bin")).unwrap();
+    fs::write(bin_dir.join("clipfloat"), "#!/bin/sh\nexit 1\n").unwrap();
+    fs::write(cargo_bin.join("clipfloat"), b"stale-cargo-bin").unwrap();
+    fs::write(data_dir.join("app/clipfloat/main.py"), "print('old')\n").unwrap();
+    fs::write(data_dir.join("venv/bin/python3"), b"fake").unwrap();
+
+    // Spawn a real detached Python process ignoring SIGTERM so SIGKILL escalation is also tested!
+    let mut stubborn = std::process::Command::new("python3")
+        .env("HOME", &home_dir)
+        .args([
+            "-c",
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+            "clipfloat.main",
+            "--daemon",
+        ])
+        .spawn()
+        .expect("python3 required to run legacy-daemon kill test");
+    let stubborn_pid = stubborn.id() as libc::pid_t;
+    std::thread::sleep(std::time::Duration::from_millis(120));
+
+    let sock_path = runtime_dir.join("clipfloat.sock");
+    fs::write(&sock_path, b"stale").unwrap();
+
+    let paths = UninstallPaths {
+        bin_dir: bin_dir.clone(),
+        autostart_file: autostart_dir.join("clipfloat.desktop"),
+        data_dir: data_dir.clone(),
+        socket_paths: vec![sock_path.clone()],
+        config_home: config_home.clone(),
+        home_dir: home_dir.clone(),
+    };
+
+    let report = perform_uninstall_with_options(&paths, true, true, Some(&home_dir));
+    let _ = stubborn.wait();
+
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+    assert!(report.daemon_stopped, "stubborn legacy python daemon must be stopped");
+    assert_ne!(
+        unsafe { libc::kill(stubborn_pid, 0) },
+        0,
+        "stubborn legacy python daemon pid {stubborn_pid} must be completely dead"
+    );
+    assert!(!bin_dir.join("clipfloat").exists());
+    assert!(!cargo_bin.join("clipfloat").exists());
+    assert!(!data_dir.exists());
+    assert!(!sock_path.exists());
+
+    let _ = fs::remove_dir_all(&tmp);
+}

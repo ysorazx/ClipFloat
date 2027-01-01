@@ -35,8 +35,26 @@ fi
 
 if [ -x "${BIN_DIR}/clipfloat" ]; then
     "${BIN_DIR}/clipfloat" --stop >/dev/null 2>&1 || true
-    sleep 0.2
+    sleep 0.25
 fi
+
+# Terminate any remaining legacy Python (clipfloat.main) or stubborn Rust ClipFloat daemons
+for p in /proc/[0-9]*; do
+    [ -d "${p}" ] || continue
+    pid="${p#/proc/}"
+    [ "${pid}" = "$$" ] || [ "${pid}" = "${PPID}" ] && continue
+    [ "$(stat -c %u "${p}" 2>/dev/null || true)" = "${UID_NUM}" ] || continue
+    cmd="$(tr '\0' '\n' < "${p}/cmdline" 2>/dev/null || true)"
+    [ -n "${cmd}" ] || continue
+    b="$(basename "$(printf '%s\n' "${cmd}" | head -n 1)" 2>/dev/null || true)"
+    b="${b,,}"
+    if { [ "${b}" = "clipfloat" ] && printf '%s\n' "${cmd}" | grep -qxE -- '--daemon|--toggle|--show|--dump|--quick-dump'; } || \
+       [ "${b}" = "clipfloat-trigger" ] || \
+       { [[ "${b}" == python* ]] && printf '%s\n' "${cmd}" | grep -qE '(^clipfloat\.main$|clipfloat/main\.py$)'; }; then
+        kill -TERM "${pid}" 2>/dev/null || true
+    fi
+done
+sleep 0.3
 
 # Fallback / non-purge multi-DE hotkey cleanup
 if command -v gsettings >/dev/null 2>&1; then
@@ -102,12 +120,15 @@ for wm_cfg in \
 done
 
 # IPC socket cleanup
-[ -n "${SOCK_RUNTIME}" ] && rm -f "${SOCK_RUNTIME}"
+if [ -n "${SOCK_RUNTIME}" ]; then
+    rm -f "${SOCK_RUNTIME}"
+fi
 rm -f "${SOCK_TMP}"
 
 rm -rf "${DATA_DIR}/app" "${DATA_DIR}/venv"
 rm -f "${BIN_DIR}/clipfloat" "${BIN_DIR}/clipfloat-trigger" \
     "${BIN_DIR}"/clipfloat*.new "${BIN_DIR}"/.clipfloat*.new \
+    "${HOME}/.cargo/bin/clipfloat" "${HOME}/.cargo/bin/clipfloat-trigger" \
     "${AUTOSTART_FILE}"
 echo "Removed ClipFloat binaries, hotkeys, IPC socket, and autostart entry."
 

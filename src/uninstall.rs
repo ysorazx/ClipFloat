@@ -1,8 +1,10 @@
-//! Complete user-space uninstallation for ClipFloat (daemon stop, footprint cleanup, multi-DE hotkeys).
+//! Complete user-space uninstallation for ClipFloat (daemon stop, legacy process kill, footprint cleanup, multi-DE hotkeys).
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -33,11 +35,18 @@ impl UninstallPaths {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local").join("share"));
 
+        let mut socket_paths = vec![get_socket_path()];
+        let uid = unsafe { libc::getuid() };
+        let tmp_sock = PathBuf::from(format!("/tmp/clipfloat-{uid}.sock"));
+        if !socket_paths.contains(&tmp_sock) {
+            socket_paths.push(tmp_sock);
+        }
+
         Self {
             bin_dir: home.join(".local").join("bin"),
             autostart_file: config_home.join("autostart").join("clipfloat.desktop"),
             data_dir: data_base.join("clipfloat"),
-            socket_paths: vec![get_socket_path()],
+            socket_paths,
             config_home,
             home_dir: home,
         }
@@ -96,6 +105,243 @@ fn is_pid_alive(pid: libc::pid_t) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+/// Returns `true` if the NUL-split `/proc/<pid>/cmdline` argv belongs to a running
+/// ClipFloat daemon/trigger (native Rust v4.x OR legacy Python v1.x/v2.x/v3.x).
+pub fn cmdline_is_clipfloat_process(argv: &[String]) -> bool {
+    if argv.is_empty() {
+        return false;
+    }
+    let exe_base = Path::new(&argv[0])
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Never touch shells, build tools, editors, or test harnesses
+    if matches!(
+        exe_base.as_str(),
+        "sh" | "bash" | "dash" | "zsh" | "fish" | "cargo" | "rustc" | "git" | "grep" | "rg"
+    ) || exe_base.contains("integration_and_stress")
+        || exe_base.contains("ui_interactive_test")
+    {
+        return false;
+    }
+
+    if argv.iter().any(|a| a == "--uninstall" || a == "--stop") {
+        return false;
+    }
+
+    // Native Rust/C ClipFloat daemon or trigger
+    if exe_base == "clipfloat-trigger" {
+        return true;
+    }
+    if exe_base == "clipfloat" {
+        if argv.len() == 1 {
+            return true;
+        }
+        return argv.iter().skip(1).any(|a| {
+            matches!(
+                a.as_str(),
+                "--daemon" | "--toggle" | "--show" | "--dump" | "--quick-dump" | "--show-dump"
+            )
+        });
+    }
+
+    // Legacy Python ClipFloat (v1.x / v2.x / v3.x): python3 -m clipfloat.main ... or .../clipfloat/main.py
+    if exe_base.starts_with("python") {
+        for arg in argv.iter().skip(1) {
+            if arg == "clipfloat.main"
+                || arg.ends_with("/clipfloat/main.py")
+                || arg == "clipfloat/main.py"
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn ancestor_pids() -> HashSet<libc::pid_t> {
+    let mut set = HashSet::new();
+    let mut cur = std::process::id() as libc::pid_t;
+    for _ in 0..64 {
+        if cur <= 1 || !set.insert(cur) {
+            break;
+        }
+        let Ok(stat) = fs::read_to_string(format!("/proc/{cur}/stat")) else {
+            break;
+        };
+        let Some(rparen) = stat.rfind(')') else {
+            break;
+        };
+        let rest = stat[rparen + 1..].trim();
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        let Some(ppid_s) = fields.next() else {
+            break;
+        };
+        let Ok(ppid) = ppid_s.parse::<libc::pid_t>() else {
+            break;
+        };
+        cur = ppid;
+    }
+    set
+}
+
+fn proc_matches_home(pid: libc::pid_t, home: &Path, argv: &[String]) -> bool {
+    let home_s = home.to_string_lossy();
+    if argv.iter().any(|a| a.contains(home_s.as_ref())) {
+        return true;
+    }
+    if let Ok(env_bytes) = fs::read(format!("/proc/{pid}/environ")) {
+        let needle = format!("HOME={home_s}");
+        for entry in env_bytes.split(|&b| b == 0) {
+            if entry == needle.as_bytes() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn scan_running_clipfloat_pids(home_filter: Option<&Path>) -> Vec<libc::pid_t> {
+    let my_uid = unsafe { libc::getuid() };
+    let protected = ancestor_pids();
+    let mut found = Vec::new();
+
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Some(name_s) = fname.to_str() else {
+            continue;
+        };
+        let Ok(pid) = name_s.parse::<libc::pid_t>() else {
+            continue;
+        };
+        if pid <= 1 || protected.contains(&pid) {
+            continue;
+        }
+        let proc_dir = entry.path();
+        let Ok(meta) = fs::metadata(&proc_dir) else {
+            continue;
+        };
+        if meta.uid() != my_uid {
+            continue;
+        }
+        let Ok(raw_cmd) = fs::read(proc_dir.join("cmdline")) else {
+            continue;
+        };
+        if raw_cmd.is_empty() {
+            continue;
+        }
+        let argv: Vec<String> = raw_cmd
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        if !cmdline_is_clipfloat_process(&argv) {
+            continue;
+        }
+        if let Some(h) = home_filter {
+            if !proc_matches_home(pid, h, &argv) {
+                continue;
+            }
+        }
+        found.push(pid);
+    }
+    found
+}
+
+/// Gracefully stop and (if stubborn/hung/legacy-broken) SIGTERM -> SIGKILL all ClipFloat daemons.
+/// When `scan_proc` is true, scans `/proc` for both Rust `clipfloat --daemon` and legacy Python
+/// `clipfloat.main` processes (optionally scoped to `home_filter` for isolated test runs).
+pub fn kill_clipfloat_processes(
+    socket_paths: &[PathBuf],
+    scan_proc: bool,
+    home_filter: Option<&Path>,
+) -> bool {
+    let protected = ancestor_pids();
+    let mut stopped_any = false;
+    let mut tracked_pids: HashSet<libc::pid_t> = HashSet::new();
+
+    // 1. Graceful IPC stop across all candidate sockets
+    for sock in socket_paths {
+        if fs::symlink_metadata(sock).is_err() {
+            continue;
+        }
+        if let Some(pid) = send_ipc_to_socket(sock, "status", 400)
+            .as_deref()
+            .and_then(parse_status_pid)
+        {
+            if !protected.contains(&pid) {
+                tracked_pids.insert(pid);
+            }
+        }
+        if send_ipc_to_socket(sock, "stop", 400).is_some() {
+            stopped_any = true;
+        }
+    }
+
+    // 2. Discover any orphaned, frozen, or legacy Python ClipFloat daemons via /proc
+    if scan_proc {
+        for pid in scan_running_clipfloat_pids(home_filter) {
+            tracked_pids.insert(pid);
+        }
+    }
+
+    // 3. Wait for graceful shutdown -> escalate to SIGTERM -> escalate to SIGKILL
+    let start = Instant::now();
+    let mut sent_sigterm = false;
+    let mut sent_sigkill = false;
+
+    loop {
+        let socks_gone = socket_paths
+            .iter()
+            .all(|s| fs::symlink_metadata(s).is_err());
+        let alive: Vec<libc::pid_t> = tracked_pids
+            .iter()
+            .copied()
+            .filter(|&p| is_pid_alive(p))
+            .collect();
+
+        if alive.is_empty() && (socks_gone || !stopped_any) {
+            if !tracked_pids.is_empty() {
+                stopped_any = true;
+            }
+            break;
+        }
+
+        let elapsed = start.elapsed();
+        if !sent_sigterm && elapsed >= Duration::from_millis(900) {
+            for &pid in &alive {
+                unsafe {
+                    libc::kill(pid, libc::SIGTERM);
+                }
+                stopped_any = true;
+            }
+            sent_sigterm = true;
+        } else if !sent_sigkill && elapsed >= Duration::from_millis(1900) {
+            for &pid in &alive {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+                stopped_any = true;
+            }
+            sent_sigkill = true;
+        }
+
+        if elapsed >= Duration::from_millis(2400) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+
+    stopped_any
+}
+
 fn remove_file_if_present(path: &Path, report: &mut UninstallReport) {
     if fs::symlink_metadata(path).is_err() {
         return;
@@ -109,57 +355,24 @@ fn remove_file_if_present(path: &Path, report: &mut UninstallReport) {
 }
 
 pub fn perform_uninstall(paths: &UninstallPaths, stop_running_daemon: bool) -> UninstallReport {
+    perform_uninstall_with_options(paths, stop_running_daemon, false, None)
+}
+
+pub fn perform_uninstall_with_options(
+    paths: &UninstallPaths,
+    stop_running_daemon: bool,
+    scan_proc: bool,
+    home_filter: Option<&Path>,
+) -> UninstallReport {
     let mut report = UninstallReport::default();
 
-    // 1. Stop any running daemon cleanly via IPC, waiting for both socket & process exit
+    // 1. Stop any running ClipFloat daemon (IPC + optional /proc sweep for legacy Python & stubborn daemons)
     if stop_running_daemon {
-        let self_pid = std::process::id() as libc::pid_t;
-        for sock in &paths.socket_paths {
-            if fs::symlink_metadata(sock).is_err() {
-                continue;
-            }
-            let pid_opt = send_ipc_to_socket(sock, "status", 400)
-                .as_deref()
-                .and_then(parse_status_pid)
-                .filter(|&p| p != self_pid);
-
-            let stop_sent = send_ipc_to_socket(sock, "stop", 400).is_some();
-            if stop_sent {
-                report.daemon_stopped = true;
-            }
-
-            let start = Instant::now();
-            let mut sent_sigterm = false;
-            loop {
-                let sock_gone = fs::symlink_metadata(sock).is_err();
-                let proc_gone = pid_opt.map(|p| !is_pid_alive(p)).unwrap_or(true);
-                if sock_gone && proc_gone {
-                    if pid_opt.is_some() {
-                        report.daemon_stopped = true;
-                    }
-                    break;
-                }
-                let elapsed = start.elapsed();
-                if !sent_sigterm && elapsed >= Duration::from_millis(1000) {
-                    if let Some(pid) = pid_opt {
-                        if is_pid_alive(pid) {
-                            unsafe {
-                                libc::kill(pid, libc::SIGTERM);
-                            }
-                            report.daemon_stopped = true;
-                        }
-                    }
-                    sent_sigterm = true;
-                }
-                if elapsed >= Duration::from_millis(2000) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(40));
-            }
-        }
+        report.daemon_stopped =
+            kill_clipfloat_processes(&paths.socket_paths, scan_proc, home_filter);
     }
 
-    // 2. Remove installed binaries and any staging .new files (never remove bin_dir itself)
+    // 2. Remove installed binaries, staging .new files, and any stale ~/.cargo/bin copies (never remove bin_dir itself)
     remove_file_if_present(&paths.bin_dir.join("clipfloat"), &mut report);
     remove_file_if_present(&paths.bin_dir.join("clipfloat-trigger"), &mut report);
     if let Ok(entries) = fs::read_dir(&paths.bin_dir) {
@@ -173,11 +386,14 @@ pub fn perform_uninstall(paths: &UninstallPaths, stop_running_daemon: bool) -> U
             }
         }
     }
+    let cargo_bin = paths.home_dir.join(".cargo").join("bin");
+    remove_file_if_present(&cargo_bin.join("clipfloat"), &mut report);
+    remove_file_if_present(&cargo_bin.join("clipfloat-trigger"), &mut report);
 
     // 3. Remove login autostart entry
     remove_file_if_present(&paths.autostart_file, &mut report);
 
-    // 4. Remove data/DB/cache/config/logs/fonts/tray/version directory recursively
+    // 4. Remove data/DB/cache/config/logs/fonts/tray/version/legacy-app/venv directory recursively
     if fs::symlink_metadata(&paths.data_dir).is_ok() {
         match fs::remove_dir_all(&paths.data_dir) {
             Ok(()) => report.removed_dirs.push(paths.data_dir.clone()),
