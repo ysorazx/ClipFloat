@@ -68,6 +68,25 @@ fn count_widgets_with_class(widget: &gtk::Widget, class_name: &str) -> usize {
     n
 }
 
+fn count_click_swallowing_card_drawing_areas(widget: &gtk::Widget, inside_card: bool) -> usize {
+    let now_inside = inside_card || widget.style_context().has_class("clipboard-card");
+    let mut bad = 0;
+    if now_inside && widget.is::<gtk::DrawingArea>() {
+        // Only interactive SelectCircle (has BUTTON_PRESS_MASK) may be a DrawingArea inside a card;
+        // decorative thumbnails / color swatches MUST be windowless so clicks paste the card!
+        let mask = widget.events();
+        if !mask.contains(gdk::EventMask::BUTTON_PRESS_MASK) {
+            bad += 1;
+        }
+    }
+    if let Ok(container) = widget.clone().downcast::<gtk::Container>() {
+        for child in container.children() {
+            bad += count_click_swallowing_card_drawing_areas(&child, now_inside);
+        }
+    }
+    bad
+}
+
 fn find_blocking_overlay_drawing_areas(gw: &gdk::Window, parent_pass: bool) -> usize {
     let mut bad = 0;
     let cur_pass = gw.is_pass_through();
@@ -791,11 +810,17 @@ fn test_gtk3_popup_interactive_and_overlay_free() {
     pump_gtk(140);
     assert!(!popup.has_open_child_popup());
 
-    // 8. Redundant standalone img-eye-btn must be completely removed from image cards
+    // 8. Redundant standalone img-eye-btn must be completely removed from image cards,
+    //    AND decorative thumbnails / color swatches must NOT be click-swallowing DrawingAreas!
     assert_eq!(
         count_widgets_with_class(popup.window.upcast_ref::<gtk::Widget>(), "img-eye-btn"),
         0,
         "Redundant img-eye-btn should not exist on image cards!"
+    );
+    assert_eq!(
+        count_click_swallowing_card_drawing_areas(popup.window.upcast_ref::<gtk::Widget>(), false),
+        0,
+        "Found click-swallowing GtkDrawingArea inside ClipboardCard (blocks clicking image thumbnails / color swatches)!"
     );
 
     // 9. Inline Image Preview -> Click-to-Expand centered 75% screen Lightbox

@@ -162,12 +162,14 @@ fn parse_hex_rgb(hex: &str) -> (f64, f64, f64) {
 }
 
 /// Crisp circular 28x28 color swatch with subtle white glass rim.
-fn build_color_swatch(hex_color: &str) -> gtk::DrawingArea {
+/// Uses a windowless `GtkBox` (no child `GdkWindow`) so clicks on the swatch pass straight to the card.
+fn build_color_swatch(hex_color: &str) -> gtk::Box {
     let (r, g, b) = parse_hex_rgb(hex_color);
-    let da = gtk::DrawingArea::new();
-    da.set_size_request(28, 28);
-    da.set_valign(gtk::Align::Center);
-    da.connect_draw(move |_, cr| {
+    let box_w = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    box_w.set_size_request(28, 28);
+    box_w.set_halign(gtk::Align::Start);
+    box_w.set_valign(gtk::Align::Center);
+    box_w.connect_draw(move |_, cr| {
         cr.arc(14.0, 14.0, 12.0, 0.0, std::f64::consts::TAU);
         cr.set_source_rgba(r, g, b, 1.0);
         let _ = cr.fill_preserve();
@@ -176,11 +178,12 @@ fn build_color_swatch(hex_color: &str) -> gtk::DrawingArea {
         let _ = cr.stroke();
         glib::Propagation::Proceed
     });
-    da
+    box_w
 }
 
 /// Smooth full-bleed rounded 104x54 image thumbnail preview.
-fn build_rounded_thumb(blob_path: Option<&Path>, width: i32, height: i32) -> gtk::DrawingArea {
+/// Uses a windowless `GtkBox` (no child `GdkWindow`) so clicking anywhere on the thumbnail pastes/acts on the card.
+fn build_rounded_thumb(blob_path: Option<&Path>, width: i32, height: i32) -> gtk::Box {
     let pix = blob_path.and_then(|p| {
         if p.is_file() {
             THUMB_CACHE.with(|c| c.borrow_mut().get(p, width, height))
@@ -188,10 +191,11 @@ fn build_rounded_thumb(blob_path: Option<&Path>, width: i32, height: i32) -> gtk
             None
         }
     });
-    let da = gtk::DrawingArea::new();
-    da.set_size_request(width, height);
-    da.set_valign(gtk::Align::Center);
-    da.connect_draw(move |widget, cr| {
+    let box_w = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    box_w.set_size_request(width, height);
+    box_w.set_halign(gtk::Align::Start);
+    box_w.set_valign(gtk::Align::Center);
+    box_w.connect_draw(move |widget, cr| {
         let w = widget.allocated_width() as f64;
         let h = widget.allocated_height() as f64;
         let _ = cr.save();
@@ -228,7 +232,7 @@ fn build_rounded_thumb(blob_path: Option<&Path>, width: i32, height: i32) -> gtk
         let _ = cr.stroke();
         glib::Propagation::Proceed
     });
-    da
+    box_w
 }
 
 /// Monochrome check circle (solid white + dark check when selected).
